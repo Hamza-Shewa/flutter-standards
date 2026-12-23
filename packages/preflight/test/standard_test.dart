@@ -47,6 +47,18 @@ void main() {
     );
   });
 
+  test('setup says what it replaces, and keeps the text of CLAUDE.md', () {
+    box
+      ..write('CLAUDE.md', 'Our own rules.\n')
+      ..write('analysis_options.yaml', 'linter:\n');
+    expect(
+      setUp(box.repo(), standard),
+      unorderedEquals(['CLAUDE.md', 'analysis_options.yaml (replaced)']),
+    );
+    expect(box.repo().read('CLAUDE.md'), '@AGENTS.md\n\nOur own rules.\n');
+    expect(lock(), isEmpty);
+  });
+
   test('a logic package gets no UI test dependency', () {
     final other = Sandbox()..write('pubspec.yaml', 'name: logic\n');
     other.commit();
@@ -98,6 +110,11 @@ void main() {
         box.repo().read('AGENTS.md')!.replaceFirst('mandatory', 'optional'),
       ),
       'AGENTS.md',
+    );
+    breaks(
+      'CLAUDE.md does not lead to the agent rules',
+      () => box.write('CLAUDE.md', 'Our own rules.\n'),
+      'CLAUDE.md: the line "@AGENTS.md" is missing',
     );
     breaks(
       'the UI test package is another version',
@@ -193,6 +210,32 @@ void main() {
       box.write(baselinePath, withIssues(1));
       expect(lock(base: without), contains(contains('avoid_print 0 -> 1')));
     });
+    test('may be recorded once, after the packages install', () {
+      box.write(baselinePath, Baseline.notRecorded().encode());
+      final pending = box.commit('adopt');
+      box.write(baselinePath, withIssues(3));
+      expect(lock(base: pending), isEmpty);
+      final recorded = box.commit('record');
+      box.write(baselinePath, withIssues(4));
+      expect(lock(base: recorded), contains(contains('avoid_print 3 -> 4')));
+      box.write(baselinePath, Baseline.notRecorded().encode());
+      expect(lock(base: recorded), contains(contains('recorded already')));
+    });
+    test('that cannot be read says so', () {
+      for (final text in ['{}', '<<<<<<< HEAD', '[]']) {
+        expect(
+          () => Baseline.parse(text),
+          throwsA(
+            isA<StandardsError>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot be read'),
+            ),
+          ),
+          reason: text,
+        );
+      }
+    });
     test('may grow with a new version of the standard', () {
       final newer = releasedStandard(standardBox, tag: 'v1.1.0');
       setUp(box.repo(), newer);
@@ -227,6 +270,10 @@ void main() {
       'c2^',
     );
     expect(newestRelease('c1\trefs/tags/v1.0.0\n'), 'c1');
+    expect(
+      newestRelease('c2\trefs/tags/v2.0.0-rc.1\nc1\trefs/tags/v1.0.0\n'),
+      'c1',
+    );
     expect(newestRelease(''), isNull);
   });
 
@@ -266,6 +313,29 @@ void main() {
     test('deleting a branch or pushing a tag needs no report', () {
       expect(checkPush(repo, line(commit: '0' * 40)), isEmpty);
       expect(checkPush(repo, line(ref: 'refs/tags/v1')), isEmpty);
+    });
+
+    test('a commit that is on the server already needs no report', () {
+      box.git(['update-ref', 'refs/remotes/origin/dev', sha]);
+      expect(checkPush(repo, line()), isEmpty);
+    });
+
+    test('a failed report is enough for pr.sh, but not on the base', () {
+      List<String> push([String ref = 'refs/heads/feature/x']) =>
+          checkPush(repo, line(ref: ref), allowFailing: true);
+      report('# Preflight: FAILED\n- Commit: `$sha`');
+      expect(push(), isEmpty);
+      expect(push('refs/heads/dev'), hasLength(1));
+      report('# Preflight: FAILED\n- Commit: `$sha`\n**uncommitted changes**');
+      expect(push(), hasLength(1));
+      report('# Preflight: FAILED\n- Commit: `abc`');
+      expect(push(), hasLength(1));
+    });
+
+    test('a shared hooks folder is left alone', () {
+      box.git(['config', 'core.hooksPath', '${box.root}/shared']);
+      expect(() => installHooks(repo), throwsA(isA<StandardsError>()));
+      expect(Directory('${box.root}/shared').existsSync(), isFalse);
     });
 
     test('the hook is installed once and never replaces another', () {

@@ -18,7 +18,7 @@ void main() {
       body = replaceSection(
         body,
         name,
-        name == 'Preflight' ? report : 'Enough words to say something.',
+        name == 'Preflight' ? report : 'Enough words to describe $name.',
       );
     }
     return body;
@@ -91,6 +91,52 @@ void main() {
     expect(check(risk('Not applicable, because no.')), hasLength(1));
     expect(check(risk('- -')), hasLength(1));
     expect(check(risk('لا يوجد خطر هنا')), isEmpty);
+  });
+
+  test('one phrase cannot fill more than one section', () {
+    final body = replaceSection(filled(), 'Design', 'See the whole diff.');
+    expect(check(body), isEmpty);
+    expect(check(replaceSection(body, 'Tests', 'see the whole diff.')), [
+      'Tests: says the same as "Design".',
+    ]);
+    const reason = 'Not applicable, because only docs changed.';
+    expect(
+      check(
+        replaceSection(
+          replaceSection(filled(), 'Design', reason),
+          'Semantic IDs',
+          reason,
+        ),
+      ),
+      isEmpty,
+    );
+  });
+
+  test('a new run refreshes the numbers and keeps what a person wrote', () {
+    final old = 'c' * 40;
+    final body = refreshFacts(
+      'Size: 1 file.\n'
+      '| Area | Change | What happened there |\n|---|---|---|\n'
+      '| `lib/a` | 1 files, 2 lines | Our words | \n'
+      '- tests: 1 passed\n- mutation check: mine\n'
+      '| x.png | ![](h/blob/$old/x.png?raw=true) | ![](h/blob/$old/x.png?raw=true) |',
+      {
+        'size': '9 files',
+        'tests': '5 passed',
+        'areas': {'lib/a': '3 files, 4 lines', 'lib/b': '1 files, 1 lines'},
+      },
+      commit,
+    );
+    expect(body, contains('Size: 9 files.\n'));
+    expect(body, contains('| `lib/a` | 3 files, 4 lines | Our words |'));
+    expect(body, contains('| `lib/b` | 1 files, 1 lines | _Write here_ |'));
+    expect(body, contains('- tests: 5 passed\n- mutation check: mine'));
+    expect(
+      body,
+      endsWith(
+        '| ![](h/blob/$old/x.png?raw=true) | ![](h/blob/$commit/x.png?raw=true) |',
+      ),
+    );
   });
 
   test('a changed screen needs an image', () {

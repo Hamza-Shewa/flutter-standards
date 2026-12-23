@@ -25,13 +25,16 @@ one differs. To change a rule, change it here and release a new version.
 
 ## Requirements
 
-Flutter 3.47 or newer, git, and the GitHub command line tool (`gh`) for
+macOS or Linux, Flutter 3.47 or newer, git, and the GitHub command line tool (`gh`) for
 `tool/pr.sh`. Goldens are compared on macOS only.
 
 ## Set up a repository
 
-1. Start from the base branch, with nothing uncommitted.
-2. Get the newest release and run its setup inside your repository:
+1. Update the base branch, with nothing uncommitted, and create a branch:
+   `git switch -c build/adopt-standard`.
+2. Get the newest release and run its setup inside your repository. If the
+   folder `~/flutter-standards` exists already, run
+   `git -C ~/flutter-standards fetch --tags` instead of the first line:
 
    ```bash
    git clone https://github.com/Hamza-Shewa/flutter-standards.git ~/flutter-standards
@@ -41,25 +44,47 @@ Flutter 3.47 or newer, git, and the GitHub command line tool (`gh`) for
 
    `--kind` is `app`, `ui_package` or `logic_package`. Leave out `--languages`
    when there are no translation files.
+
+   Setup replaces `analysis_options.yaml`, the pull request template and the
+   three scripts in `tool/`. It deletes other `analysis_options.yaml` files and
+   templates. Run `git diff`, and move what you still need to `AGENTS.md`,
+   outside the marked block.
 3. Run `flutter pub get`, then `tool/standards.sh baseline`. It records the
-   issues that exist today.
-4. Tag at least one real test with `regression`: `@Tags(['regression'])`.
-5. Commit, run `tool/preflight.sh`, push, and open the pull request with
-   `tool/pr.sh`.
+   issues that exist today. If the packages do not install, it notes that the
+   issues were not recorded yet. Fix the packages later and run it again: that
+   works once.
+4. Tag at least one real test file with `regression`. Put these lines at the
+   top of the file, above the imports:
+
+   ```dart
+   @Tags(['regression'])
+   library;
+   ```
+5. A package without Flutter code needs `flutter_test` in `dev_dependencies`
+   too, because the tests run with `flutter test`.
+6. Commit, run `tool/preflight.sh`, push, and run `tool/pr.sh`. The first time,
+   it writes the form and says what to fill in. Then run it again.
+
+If preflight fails for a reason that was there before, run
+`tool/pr.sh --allow-failing`. It pushes the branch and opens a pull request
+that says "do not merge" at the top.
 
 Everyone who works in the repository runs `tool/standards.sh hooks` once. It
-blocks a commit message or a push that breaks the rules, in that clone.
+blocks a commit message or a push that breaks the rules, in that clone. It
+never replaces a hook that exists: then it prints the lines to add.
 
 ## Update a repository
+
+On a new branch from the base branch, such as `build/update-standard`:
 
 ```bash
 tool/standards.sh update
 flutter pub get
 tool/standards.sh baseline
-tool/preflight.sh
 ```
 
-Read the changelog, commit, and open a pull request for the update alone.
+Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
+`tool/preflight.sh`, push, and run `tool/pr.sh`. Do not mix in other work.
 
 ## Everyday use
 
@@ -76,6 +101,7 @@ Read the changelog, commit, and open a pull request for the update alone.
 
 | Step | What to do |
 |---|---|
+| Files match the commit | Undo what hides a change from git: the log names the file and the command |
 | Locked standard | `tool/standards.sh setup` restores the files. For an ignore comment, add `, because <reason>` |
 | Size | Split the pull request, see section 9 of the rules |
 | Names, Commit messages | See sections 8 and 10. Before a push, `git commit --amend` or `git rebase` changes a message |
@@ -93,17 +119,52 @@ Read the changelog, commit, and open a pull request for the update alone.
 | Screens and goldens | Add a `testScreen` test, see [packages/ui_test](packages/ui_test) |
 | Dependency audit | Update the package. If that is not possible, a named person accepts the risk until a date in `tool/security/accepted_risks.json` |
 
+## Files that the owner fills in
+
+Each of these lets a problem through, so preflight names it at the top of the
+report when a pull request changes it.
+
+`tool/security/secret_scan_allowlist.txt`: path, rule and reason, one per line.
+
+```
+lib/config.dart  sentry-dsn  # public by design
+```
+
+`tool/security/accepted_risks.json`: who accepted a package risk, and until
+when. `PENDING` is not a name.
+
+```json
+{"accepted": [{"id": "GHSA-xxxx-xxxx-xxxx", "approvedBy": "Full name", "reviewBy": "2027-01-31"}]}
+```
+
+`tool/preflight/known_failing_tests.txt`: tests that failed before. The list
+can only shrink.
+
+```
+test/cards/limit_test.dart::refuses an amount above the limit
+```
+
+`standards.yaml` can name more skills for coding agents:
+
+```yaml
+skills: our-first-skill, our-second-skill
+```
+
 ## What this cannot do
 
-A check that runs on a developer's computer can be skipped there. The report
-names the commit that it ran on, and `tool/pr.sh --check` shows whether a pull
-request has a valid one, so reviewers can see it. Only a server check that is
-required before a merge closes this gap.
+- A check that runs on a developer's computer can be skipped there, and a
+  report can be written by hand. `tool/pr.sh --check` shows whether a form is
+  complete and names the right commit. It cannot prove that the report is
+  genuine. Only a server check that is required before a merge closes this gap.
+- Nothing can force a coding agent to load a skill. The rules tell it to stop
+  without them, and the user can see whether it did.
+- A lint rule looks at one file and does not guess. The limits of each rule are
+  in [RULES.md](RULES.md).
 
 ## Change the standard
 
 1. Open a pull request here. Every rule needs a test that passes and one that
-   fails, and `RULES.md` says how it is checked.
+   fails, and `RULES.md` says how it is checked and what it cannot see.
 2. Keep it general: no names, addresses or data of a company or a product.
 3. Add what repositories must do to `CHANGELOG.md`.
 4. After the merge, tag the commit: `git tag -a v1.1.0`. Repositories move when

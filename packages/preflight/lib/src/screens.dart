@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'repo.dart';
 
 final _screenClass = RegExp(
-  r'^(?:final |base |sealed )*class\s+([A-Z]\w*(?:Page|Screen))\s+extends\s+\w*Widget\b',
+  r'^(?:final |base |sealed )*class\s+([A-Z]\w*(?:Page|Screen))'
+  // Not Page itself, which is a route of the navigator.
+  r'\s*(?:<[^{]*?>)?\s+extends\s+(?!Page\b)\w*(?:Widget|Page|Screen|View)\b',
   multiLine: true,
 );
 final _widgetClass = RegExp(
-  r'^(?:final |base |sealed )*class\s+([A-Z]\w*)\s+extends\s+\w*Widget\b',
+  r'^(?:final |base |sealed )*class\s+([A-Z]\w*)'
+  r'\s*(?:<[^{]*?>)?\s+extends\s+\w*Widget\b',
   multiLine: true,
 );
 final _partOf = RegExp(

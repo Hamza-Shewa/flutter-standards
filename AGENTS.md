@@ -8,8 +8,8 @@ This repository holds one standard for many Flutter repositories. Read
 Do this only when the user asks for it.
 
 1. Check the required skills (RULES.md, section 12). From a checkout of this
-   repository: `dart packages/preflight/bin/standards.dart skills`. Stop when
-   one is missing, and ask the user.
+   repository: `dart packages/preflight/bin/standards.dart skills`. Stop unless
+   it ends with "All required skills are installed.", and ask the user.
 2. Work on a new branch from the base branch, in a clean tree.
 3. Follow "Set up a repository" in [README.md](README.md). Find the values:
    - `--kind`: `app` when it has `lib/main.dart`; `ui_package` when it is a
@@ -34,6 +34,7 @@ the name of the user. List them and ask.
 1. Read [CHANGELOG.md](CHANGELOG.md) from the version in use to the newest.
 2. Follow "Update a repository" in the README, on a branch of its own.
 3. Do what the changelog asks for. Do not mix in other work.
+4. Tell the user which rules are new and how many old issues they found.
 
 ## Work on this repository
 

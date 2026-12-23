@@ -51,13 +51,14 @@ Map<String, String> parseHostedPackages(String json) => {
 };
 
 /// Asks osv.dev for known vulnerabilities.
-Future<List<RiskFinding>> queryOsv(Map<String, String> packages) async {
+Future<List<RiskFinding>> queryOsv(
+  Map<String, String> packages, {
+  String url = 'https://api.osv.dev/v1/querybatch',
+}) async {
   if (packages.isEmpty) return [];
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
   try {
-    final request = await client.postUrl(
-      Uri.parse('https://api.osv.dev/v1/querybatch'),
-    );
+    final request = await client.postUrl(Uri.parse(url));
     request.headers.contentType = ContentType.json;
     request.write(
       jsonEncode({

@@ -1,0 +1,642 @@
+@Timeout(Duration(minutes: 3))
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_standards_preflight/src/baseline.dart';
+import 'package:flutter_standards_preflight/src/preflight.dart';
+import 'package:flutter_standards_preflight/src/standard.dart';
+import 'package:test/test.dart' hide setUp;
+import 'package:test/test.dart' as t show setUp;
+
+import 'support.dart';
+
+/// Runs the real scripts in a repository with a remote. Only `flutter`, `dart`
+/// and `gh` are stand-ins, which answer with the files in [answers].
+class Project {
+  Project() {
+    for (final folder in ['bin', 'lib']) {
+      Process.runSync('mkdir', ['-p', '${release.root}/packages/preflight']);
+      Process.runSync('cp', [
+        '-R', folder, '${release.root}/packages/preflight/', //
+      ]);
+    }
+    standard = releasedStandard(release);
+    final cache = '${tools.root}/cache/flutter-standards';
+    Directory(cache).createSync(recursive: true);
+    Process.runSync('cp', ['-R', release.root, '$cache/${standard.sha}']);
+
+    _tool('flutter', r'''
+case "$1" in
+--version) cat "$ANSWERS/flutter.json" ;;
+pub) [ ! -f "$ANSWERS/pub_fails" ] || { echo "no such package" >&2; exit 1; } ;;
+test)
+  for arg in "$@"; do
+    case "$arg" in
+    --file-reporter=json:*) cp "$ANSWERS/tests.json" "${arg#*json:}" ;;
+    --coverage-path=*) [ ! -f "$ANSWERS/lcov" ] || cp "$ANSWERS/lcov" "${arg#*=}" ;;
+    esac
+  done ;;
+esac''');
+    _tool('dart', '''
+case "\$1 \$2" in
+"analyze "*) if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"; else cat "\$ANSWERS/analyze.json"; fi ;;
+"format "*) cat "\$ANSWERS/format" ;;
+"run build_runner") sh "\$ANSWERS/build" ;;
+"pub outdated" | "pub deps") echo '{"packages":[]}' ;;
+"pub get") ;;
+*) exec '${Platform.resolvedExecutable}' "\$@" ;;
+esac''');
+    _tool('gh', r'''
+echo "$*" >>"$ANSWERS/gh.log"
+case "$1 $2" in
+"repo view") echo owner/name ;;
+"pr view") cat "$ANSWERS/pr.json" ;;
+"pr create") echo https://example.com/1 ;;
+esac''');
+    answer('flutter.json', '{"frameworkVersion":"3.47.5"}');
+    answer('canary.json', _analysis([('lib/canary.dart', 'money_as_double')]));
+    answer('analyze.json', _analysis([]));
+    answer('format', '');
+    answer('build', '');
+    tests([('test/a_test.dart', 'adds', 'success')]);
+    answer('lcov', 'SF:lib/a.dart\nDA:1,1\nend_of_record\n');
+
+    app
+      ..write(
+        'pubspec.yaml',
+        'name: app\ndev_dependencies:\n  build_runner: any\n  flutter_test:\n    sdk: flutter\n',
+      )
+      ..write('.gitignore', 'build/\nsecret.dart\n')
+      ..write('standards.yaml', 'kind: logic_package\nbase: dev\n')
+      ..write('lib/a.dart', 'int one() => 1;\n')
+      ..write('lib/a.g.dart', '// GENERATED\n')
+      ..write('test/a_test.dart', "@Tags(['regression'])\nlibrary;\n")
+      ..write(
+        baselinePath,
+        Baseline(
+          issues: {
+            'lib/a.dart': {'avoid_print': 1},
+          },
+          coverage: 90,
+        ).encode(),
+      );
+    setUp(app.repo(kind: 'logic_package'), standard, flutterVersion: '3.47.5');
+    app.commit('chore: adopt the standard');
+    remote.git(['config', 'receive.denyCurrentBranch', 'ignore']);
+    app
+      ..git(['remote', 'add', 'origin', remote.root])
+      ..git(['push', '-q', 'origin', 'dev'])
+      ..git(['fetch', '-q', 'origin'])
+      ..git(['checkout', '-q', '-b', 'chore/try-it'])
+      ..write('README.md', 'Hello\n')
+      ..commit('chore: add a readme');
+  }
+
+  final app = Sandbox();
+  final remote = Sandbox();
+  final tools = Sandbox();
+  final release = Sandbox();
+  late final Standard standard;
+
+  void _tool(String name, String script) {
+    tools.write('bin/$name', '#!/usr/bin/env bash\n$script\n');
+    Process.runSync('chmod', ['+x', '${tools.root}/bin/$name']);
+  }
+
+  void answer(String name, String text) => tools.write('answers/$name', text);
+  void remove(String name) => tools.delete('answers/$name');
+  String get ghLog {
+    final log = File('${tools.root}/answers/gh.log');
+    return log.existsSync() ? log.readAsStringSync() : '';
+  }
+
+  void tests(List<(String, String, String)> tests) => answer(
+    'tests.json',
+    [
+      for (final (i, (path, name, result)) in tests.indexed) ...[
+        {
+          'type': 'suite',
+          'suite': {'id': i, 'path': path},
+        },
+        {
+          'type': 'testStart',
+          'test': {'id': i, 'name': name, 'suiteID': i},
+        },
+        {
+          'type': 'testDone',
+          'testID': i,
+          'result': result,
+          'skipped': false,
+          'hidden': false,
+        },
+      ],
+      {'type': 'done', 'success': tests.every((t) => t.$3 == 'success')},
+    ].map(jsonEncode).join('\n'),
+  );
+
+  String _analysis(List<(String, String)> issues) => jsonEncode({
+    'version': 1,
+    'diagnostics': [
+      for (final (path, code) in issues)
+        {
+          'code': code,
+          'severity': 'INFO',
+          'problemMessage': 'message',
+          'location': {
+            'file': '${app.root}/$path',
+            'range': {
+              'start': {'line': 1},
+            },
+          },
+        },
+    ],
+  });
+  void issues(List<(String, String)> issues) =>
+      answer('analyze.json', _analysis(issues));
+
+  ProcessResult run(String tool, [List<String> args = const []]) =>
+      Process.runSync(
+        '${app.root}/tool/$tool.sh',
+        args,
+        workingDirectory: app.root,
+        environment: {
+          'PATH': '${tools.root}/bin:${Platform.environment['PATH']}',
+          'ANSWERS': '${tools.root}/answers',
+          'XDG_CACHE_HOME': '${tools.root}/cache',
+          'GIT_CONFIG_GLOBAL': '/dev/null',
+          'GIT_CONFIG_SYSTEM': '/dev/null',
+          'GITHUB_HEAD_REF': '',
+        },
+      );
+
+  /// Runs preflight and returns the steps that did not pass.
+  List<String> preflight() {
+    final result = run('preflight');
+    final report = app.repo().read(reportPath);
+    if (report == null) fail('No report: ${result.stdout}${result.stderr}');
+    final failed = [
+      for (final line in report.split('\n'))
+        if (line.startsWith('| ') && line.contains('**')) line.split(' | ')[0],
+    ];
+    expect(result.exitCode, failed.isEmpty ? 0 : 1);
+    expect(report.startsWith('# Preflight: PASSED\n'), failed.isEmpty);
+    return [for (final step in failed) step.substring(2)];
+  }
+
+  String log(String step) => app.repo().read('build/preflight/$step.log')!;
+  String get report => app.repo().read(reportPath)!;
+  Map<String, dynamic> get facts =>
+      jsonDecode(app.repo().read(factsPath)!) as Map<String, dynamic>;
+}
+
+void main() {
+  late Project project;
+  late Sandbox app;
+  t.setUp(() {
+    project = Project();
+    app = project.app;
+  });
+
+  test('a good change passes, and the report proves its commit', () {
+    expect(project.preflight(), isEmpty);
+    expect(project.facts['passed'], isTrue);
+    expect(project.report, contains(app.git(['rev-parse', 'HEAD'])));
+    expect(project.report, isNot(contains(Platform.localHostname)));
+  });
+
+  /// [change] makes exactly the steps in [failed] fail, and the first one says
+  /// [message].
+  void fails(
+    String name,
+    void Function() change,
+    List<String> failed,
+    String message, {
+    String commit = 'chore: change something',
+  }) => test('$name fails', () {
+    change();
+    app.commit(commit);
+    expect(project.preflight(), failed);
+    final step = failed.first.toLowerCase().replaceAll(
+      RegExp('[^a-z0-9]+'),
+      '_',
+    );
+    expect(project.log(step), contains(message));
+    expect(project.facts['passed'], isFalse);
+  });
+
+  group('preflight:', () {
+    fails(
+      'a new lint issue',
+      () => project.issues([
+        ('lib/a.dart', 'avoid_print'),
+        ('lib/a.dart', 'avoid_print'),
+      ]),
+      ['Analysis'],
+      'new: lib/a.dart',
+    );
+    fails(
+      'a lint plugin that does not load',
+      () => project.answer('canary.json', '{"version":1,"diagnostics":[]}'),
+      ['Analysis'],
+      'did not load',
+    );
+    fails(
+      'a tool that crashes',
+      () => project.answer('analyze.json', 'crashed'),
+      ['Analysis'],
+      'crashed',
+    );
+    fails(
+      'an ignore comment without a reason',
+      () =>
+          app.write('lib/a.dart', '// ignore: avoid_print\nint one() => 1;\n'),
+      ['Locked standard'],
+      'lib/a.dart:1',
+    );
+    fails(
+      'a coverage exception without a reason',
+      () => app.write('lib/a.dart', '// coverage:ignore-file\n'),
+      ['Locked standard'],
+      'lib/a.dart:1',
+    );
+    fails(
+      'an unformatted file',
+      () {
+        app.write('lib/b.dart', 'int two()=>2;\n');
+        project.answer('format', 'Changed lib/b.dart\n');
+      },
+      ['Formatting'],
+      'dart format lib/b.dart',
+    );
+    fails(
+      'a new failing test',
+      () => project.tests([
+        ('test/a_test.dart', 'adds', 'success'),
+        ('test/b_test.dart', 'b', 'failure'),
+      ]),
+      ['Tests'],
+      'failed: test/b_test.dart::b',
+    );
+    fails(
+      'a new entry in the list of known failures',
+      () {
+        app.write(knownFailuresPath, 'test/b_test.dart::b\n');
+        project.tests([
+          ('test/a_test.dart', 'adds', 'success'),
+          ('test/b_test.dart', 'b', 'failure'),
+        ]);
+      },
+      ['Tests'],
+      'added to $knownFailuresPath',
+    );
+    fails(
+      'a setting that hides tests',
+      () => app.write('dart_test.yaml', 'exclude_tags: "slow"\n'),
+      ['Tests'],
+      'dart_test.yaml hides tests: exclude_tags',
+    );
+    fails(
+      'coverage below the baseline',
+      () => project.answer('lcov', 'SF:lib/a.dart\nDA:1,1\nDA:2,0\n'),
+      ['Changed lines are tested'],
+      'fell from 90.0% to 50.0%',
+    );
+    fails('a run without coverage', () => project.remove('lcov'), [
+      'Changed lines are tested',
+    ], 'wrote no coverage');
+    fails(
+      'no regression test that passes',
+      () => project.tests([('test/b_test.dart', 'b', 'success')]),
+      ['Regression tests'],
+      'No passing test',
+    );
+    fails(
+      'a fix without a new regression test',
+      () => app.write('lib/a.dart', 'int one() => 2;\n'),
+      ['Regression tests'],
+      'This is a bug fix',
+      commit: 'fix: count from two\n\nThe server counts from two.',
+    );
+    fails(
+      'a fix with a regression test that does not run',
+      () => app
+        ..write('lib/a.dart', 'int one() => 2;\n')
+        ..write('test/b_test.dart', "@Tags(['regression'])\nlibrary;\n"),
+      ['Regression tests'],
+      'This is a bug fix',
+      commit: 'fix: count from two\n\nThe server counts from two.',
+    );
+    fails(
+      'generated code that is out of date',
+      () => project.answer('build', 'echo "// GENERATED 2" >lib/a.g.dart'),
+      ['Generated code'],
+      'lib/a.g.dart was not up to date',
+    );
+    fails(
+      'another Flutter version',
+      () => project.answer('flutter.json', '{"frameworkVersion":"3.1.0"}'),
+      ['Flutter version'],
+      '3.47.5 is required',
+    );
+    fails(
+      'a file that git was told to skip',
+      () => app.git(['update-index', '--assume-unchanged', 'lib/a.dart']),
+      ['Files match the commit'],
+      'lib/a.dart: git does not look',
+    );
+    fails(
+      'a local package override',
+      () => app
+        ..write('.git/info/exclude', 'pubspec_overrides.yaml\n')
+        ..write('pubspec_overrides.yaml', 'dependency_overrides:\n'),
+      ['Files match the commit'],
+      'changes the packages here only',
+    );
+    fails(
+      'a package without flutter_test',
+      () => app.write('pubspec.yaml', 'name: app\n'),
+      ['Tests', 'Changed lines are tested', 'Regression tests'],
+      'Add flutter_test',
+    );
+    fails(
+      'a repository whose packages do not install',
+      () => project.answer('pub_fails', ''),
+      [
+        'Dependencies (pub get)',
+        'Generated code',
+        'Formatting',
+        'Analysis',
+        'Tests',
+        'Changed lines are tested',
+        'Regression tests',
+        'Dependency audit',
+      ],
+      'no such package',
+    );
+
+    test('a fix with a new regression test that runs passes', () {
+      app
+        ..write('lib/a.dart', 'int one() => 2;\n')
+        ..write('test/a_test.dart', "@Tags(['regression'])\nlibrary;\n// 2\n")
+        ..commit('fix: count from two\n\nThe server counts from two.');
+      expect(project.preflight(), isEmpty);
+    });
+
+    test('uncommitted files do not prove the commit', () {
+      app.write('new/notes.md', 'x\n');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('**uncommitted changes**'));
+      expect(project.facts['passed'], isFalse);
+      app
+        ..delete('new/notes.md')
+        // Written by the run itself.
+        ..git(['status']);
+      project.answer('build', 'echo x >left_over.txt');
+      expect(project.preflight(), isEmpty);
+      expect(project.facts['passed'], isFalse);
+    });
+
+    test('names Dart code that only this computer has', () {
+      app.write('lib/secret.dart', 'const a = 1;\n');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('not in git: lib/secret.dart'));
+    });
+
+    test('puts back a generated env file that is random', () {
+      app
+        ..write('lib/env.g.dart', '// GENERATED 1\n')
+        ..commit('chore: add the env file');
+      project.answer('build', r'echo "// GENERATED $$" >lib/env.g.dart');
+      expect(project.preflight(), isEmpty);
+      expect(project.facts['passed'], isTrue);
+    });
+
+    test('names packages inside the repository whose tests did not run', () {
+      app
+        ..write('packages/x/pubspec.yaml', 'name: x\n')
+        ..write('packages/x/test/x_test.dart', '')
+        ..commit('chore: add a package');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('not run: packages/x/'));
+    });
+
+    test('a file that only moved needs no new format', () {
+      final body = 'int one()=>1;\n' * 9;
+      app
+        ..write('lib/old.dart', body)
+        ..commit('chore: add a file')
+        ..git(['push', '-q', 'origin', 'HEAD:dev'])
+        ..git(['mv', 'lib/old.dart', 'lib/new.dart'])
+        ..commit('chore: move a file');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('| 0 changed files |'));
+    });
+
+    test('stops when it cannot compare with the base', () {
+      app
+        ..git(['remote', 'remove', 'origin'])
+        ..git(['branch', '-D', 'dev']);
+      final result = project.run('preflight');
+      expect(result.exitCode, 1);
+      expect(result.stderr, contains('Cannot compare with origin/dev'));
+    });
+  });
+
+  group('baseline:', () {
+    Baseline read() => Baseline.parse(app.repo().read(baselinePath)!);
+
+    test('only shrinks', () {
+      project.issues([('lib/b.dart', 'avoid_print')]);
+      expect(project.run('standards', ['baseline']).exitCode, 0);
+      expect(read().issues, isEmpty);
+    });
+
+    test('packages that do not install are recorded as "not yet"', () {
+      app
+        ..delete(baselinePath)
+        ..commit('chore: start again');
+      project.answer('pub_fails', '');
+      final result = project.run('standards', ['baseline']);
+      expect(result.exitCode, 1);
+      expect(result.stderr, contains('the old issues were not recorded'));
+      expect(read().pending, isTrue);
+
+      app
+        ..commit('chore: adopt')
+        ..git(['push', '-q', 'origin', 'HEAD:dev']);
+      project
+        ..remove('pub_fails')
+        ..issues([('lib/b.dart', 'avoid_print')]);
+      expect(project.preflight(), ['Analysis']);
+      expect(project.log('analysis'), contains('not recorded yet'));
+      expect(project.run('standards', ['baseline']).exitCode, 0);
+      expect(read().issueCount, 1);
+      app.commit('chore: record the old issues');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('recorded for the first time, with 1'));
+    });
+  });
+
+  group('hooks:', () {
+    test('a merge keeps the message that git wrote', () {
+      app
+        ..git(['checkout', '-q', 'dev'])
+        ..write('b.md', 'b\n')
+        ..commit('chore: add b');
+      final message = File('${app.root}/build/message')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync("Merge branch 'dev' into chore/try-it\n");
+      int check() =>
+          project.run('standards', ['check-message', message.path]).exitCode;
+      expect(check(), 1);
+      app
+        ..git(['checkout', '-q', 'chore/try-it'])
+        ..git(['merge', '-q', '--no-ff', '--no-commit', 'dev']);
+      expect(check(), 0);
+      message.writeAsStringSync('Merge\n\nGenerated with Codex\n');
+      expect(check(), 1);
+    });
+
+    test('work in a linked worktree does not touch its index', () {
+      expect(project.run('standards', ['hooks']).exitCode, 0);
+      final tree = '${project.tools.root}/tree';
+      app.git(['worktree', 'add', '-q', '-b', 'chore/other', tree]);
+      File('$tree/new.md').writeAsStringSync('x\n');
+      project.tools.write(
+        'gitconfig',
+        '[url "file://${project.release.root}"]\n  insteadOf = $repositoryUrl\n',
+      );
+      final result = Process.runSync(
+        'bash',
+        ['-c', 'git add new.md && git commit -q -m "chore: add a file"'],
+        workingDirectory: tree,
+        environment: {
+          'PATH': '${project.tools.root}/bin:${Platform.environment['PATH']}',
+          // An empty cache, so that the hook has to clone the standard.
+          'XDG_CACHE_HOME': '${project.tools.root}/other_cache',
+          'GIT_CONFIG_GLOBAL': '${project.tools.root}/gitconfig',
+          'GIT_AUTHOR_NAME': 'Test',
+          'GIT_AUTHOR_EMAIL': 'test@example.com',
+          'GIT_COMMITTER_NAME': 'Test',
+          'GIT_COMMITTER_EMAIL': 'test@example.com',
+        },
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      final status = Process.runSync('git', ['-C', tree, 'status', '--short']);
+      expect(status.stdout, isEmpty);
+      final files = Process.runSync('git', [
+        '-C', tree, 'show', '--name-only', '--format=', //
+      ]);
+      expect(files.stdout, 'new.md\n');
+    });
+  });
+
+  group('pr.sh:', () {
+    late String branch;
+    ProcessResult pr([List<String> args = const []]) => project.run('pr', args);
+    File draft([String name = 'chore_try-it']) =>
+        File('${app.root}/build/standards/pull_request_$name.md');
+    void push() => app.git(['push', '-q', 'origin', branch]);
+
+    /// Answers every question that the tool left open.
+    void fillIn() {
+      var count = 0;
+      draft().writeAsStringSync(
+        draft()
+            .readAsStringSync()
+            .replaceFirst('- [ ] Build', '- [x] Build')
+            .replaceAllMapped(
+              RegExp(r'_Write here[^_]*_'),
+              (_) => 'Answer number ${++count}, in words.',
+            ),
+      );
+    }
+
+    t.setUp(() => branch = app.git(['rev-parse', '--abbrev-ref', 'HEAD']));
+
+    test('opens a pull request when all is good', () {
+      expect(project.preflight(), isEmpty);
+      push();
+      var result = pr();
+      expect(result.exitCode, 1);
+      expect(result.stderr, contains('What and why: not filled in.'));
+      fillIn();
+      result = pr();
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(
+        project.ghLog,
+        contains('pr create --base dev --head chore/try-it'),
+      );
+    });
+
+    test('needs a passing run of this very commit, and a push', () {
+      expect(pr().stderr, contains('There is no preflight report'));
+      project.preflight();
+      app
+        ..write('README.md', 'Changed\n')
+        ..commit('chore: change the readme');
+      expect(pr().stderr, contains('There is no preflight report'));
+      project.preflight();
+      pr();
+      fillIn();
+      expect(pr().stderr, contains('Push this commit first'));
+      expect(project.ghLog, isNot(contains('pr create')));
+    });
+
+    test('a failed preflight opens only with a warning', () {
+      project
+        ..tests([('test/b_test.dart', 'b', 'failure')])
+        ..preflight();
+      expect(pr().stderr, contains('Preflight did not pass'));
+      pr(['--allow-failing']);
+      fillIn();
+      expect(project.run('standards', ['hooks']).exitCode, 0);
+      final result = pr(['--allow-failing']);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(
+        project.remote.git(['rev-parse', branch]),
+        app.git(['rev-parse', 'HEAD']),
+      );
+      expect(
+        app.repo().read('build/standards/pull_request_body.md'),
+        startsWith('> '),
+      );
+    });
+
+    test('another branch starts with an empty form', () {
+      project.preflight();
+      pr();
+      fillIn();
+      app.git(['checkout', '-q', '-b', 'chore/second']);
+      project.preflight();
+      expect(pr().stderr, contains('What and why: not filled in.'));
+      expect(draft('chore_second').existsSync(), isTrue);
+    });
+
+    test('the base branch has no pull request', () {
+      app.git(['checkout', '-q', 'dev']);
+      expect(pr().stderr, contains('This is the base branch'));
+    });
+
+    test('--check reads the title and the form', () {
+      project.preflight();
+      pr();
+      fillIn();
+      void online(String title) => project.answer(
+        'pr.json',
+        jsonEncode({
+          'title': title,
+          'body': draft().readAsStringSync(),
+          'headRefOid': app.git(['rev-parse', 'HEAD']),
+          'baseRefName': 'dev',
+        }),
+      );
+      online('chore: add a readme');
+      expect(pr(['--check', '1']).stdout, contains('The form is complete'));
+      online('My changes');
+      expect(pr(['--check', '1']).stderr, startsWith('Title: '));
+    });
+  });
+}

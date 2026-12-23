@@ -49,7 +49,10 @@ class Preflight {
     final dirtyBefore = _status();
     repo.tryGit(['fetch', '--quiet', 'origin', repo.config!.base]);
 
+    final mergeBase = repo.mergeBase; // Stop here when there is no base.
+
     const packages = 'Dependencies (pub get)';
+    await _step('Files match the commit', _sameAsCommit);
     await _step('Locked standard', _lock);
     await _step('Size', _size);
     await _step('Names', _names);
@@ -76,7 +79,7 @@ class Preflight {
       '# Preflight: ${passed ? 'PASSED' : 'FAILED'}',
       '',
       '- Commit: `$commit` on `${currentBranch(repo)}`',
-      '- Compared with: `${repo.baseRef}` at `${repo.mergeBase.substring(0, 8)}`',
+      '- Compared with: `${repo.baseRef}` at `${mergeBase.substring(0, 8)}`',
       if (dirty)
         '- Working tree: **uncommitted changes** (this run does not prove the commit)',
       if (skipOsv)
@@ -85,8 +88,11 @@ class Preflight {
         '- **Review first:** `$path`, which lets problems through, has $count new lines',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
-      '- Run by: ${repo.tryGit(['config', 'user.name'])?.trim()} on '
-          '${Platform.localHostname.split('.').first}, '
+      if (!isAdopting(repo) &&
+          recordsFirstTime(repo) &&
+          !readBaseline(repo).pending)
+        '- **Review first:** `$baselinePath` was recorded for the first time, with ${readBaseline(repo).issueCount} old issues',
+      '- Run by: ${repo.tryGit(['config', 'user.name'])?.trim()}, '
           '${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z',
       '- Standard: ${standard.version ?? 'not a release'} (`${standard.sha.substring(0, 8)}`), Dart ${Platform.version.split(' ').first}, ${Platform.operatingSystem}',
       '',
@@ -109,7 +115,8 @@ class Preflight {
     return passed;
   }
 
-  String _status() => repo.git(['status', '--porcelain']).trim();
+  String _status() =>
+      repo.git(['status', '--porcelain', '--untracked-files=all']).trim();
 
   Future<void> _step(
     String name,
@@ -189,6 +196,32 @@ class Preflight {
 
   Never _fail(List<String> lines) => throw _Problems(lines);
 
+  /// `git status` says nothing about files that somebody told git to skip.
+  Future<String> _sameAsCommit() async {
+    List<String> list(List<String> args) => repo
+        .git(['ls-files', '-z', ...args])
+        .split('\u0000')
+        .where((line) => line.isNotEmpty)
+        .toList();
+    const overrides = 'pubspec_overrides.yaml';
+    final problems = [
+      for (final line in list(['-v']))
+        if (RegExp('^[a-zS] ').hasMatch(line))
+          '${line.substring(2)}: git does not look at changes in it. Undo that '
+              'with: git update-index --no-skip-worktree --no-assume-unchanged',
+      if (repo.file(overrides).existsSync() && list([overrides]).isEmpty)
+        '$overrides changes the packages here only. Remove it.',
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    final local = [
+      for (final path in list([
+        '--others', '--ignored', '--exclude-standard', '--', 'lib', 'test', //
+      ]))
+        if (path.endsWith('.dart') && !isGenerated(path)) path,
+    ];
+    return local.isEmpty ? 'yes' : 'not in git: ${local.join(', ')}';
+  }
+
   Future<String> _lock() async {
     final problems = checkLock(repo, standard);
     final ignores = newIgnores(repo);
@@ -239,12 +272,7 @@ class Preflight {
   }
 
   Future<String> _caseCollisions() async {
-    final seen = <String, String>{};
-    final problems = [
-      for (final path in repo.files)
-        if (seen.putIfAbsent(path.toLowerCase(), () => path) != path)
-          '$path and ${seen[path.toLowerCase()]} differ only by letter case.',
-    ];
+    final problems = caseCollisions(repo.files);
     if (problems.isNotEmpty) _fail(problems);
     return '${repo.files.length} files';
   }
@@ -286,8 +314,10 @@ class Preflight {
     return version;
   }
 
+  Future<void> installPackages() => _exec('flutter', ['pub', 'get']);
+
   Future<String> _packages() async {
-    await _exec('flutter', ['pub', 'get']);
+    await installPackages();
     return 'installed';
   }
 
@@ -305,13 +335,20 @@ class Preflight {
         if (isGenerated(path) && !random.hasMatch(path))
           path: repo.read(path) ?? '(deleted)',
     };
+    List<String> modified() => repo.git(['ls-files', '-m']).split('\n');
     final before = snapshot();
+    final modifiedBefore = modified();
     await _exec('dart', [
       'run',
       'build_runner',
       'build',
       '--delete-conflicting-outputs',
     ]);
+    for (final path in modified()) {
+      if (random.hasMatch(path) && !modifiedBefore.contains(path)) {
+        repo.git(['checkout', '--', path]);
+      }
+    }
     final after = snapshot();
     final stale = {
       ...before.keys,
@@ -325,8 +362,10 @@ class Preflight {
 
   Future<String> _formatting() async {
     final paths = [
-      for (final path in repo.changed.keys)
-        if (path.endsWith('.dart') && !isGenerated(path)) path,
+      for (final MapEntry(key: path, value: old) in repo.changed.entries)
+        if (path.endsWith('.dart') && !isGenerated(path))
+          // A file that only moved keeps its format.
+          if (old == null || repo.changedLines.containsKey(path)) path,
     ];
     final problems = <String>[];
     for (var i = 0; i < paths.length; i += 200) {
@@ -349,6 +388,11 @@ class Preflight {
     await _checkRulesLoad();
     _issues = await analyze();
     final baseline = readBaseline(repo).renamed(repo.changed);
+    if (baseline.pending) {
+      throw StandardsError(
+        'The old issues were not recorded yet. Run: tool/standards.sh baseline',
+      );
+    }
     final fresh = newIssues(_issues, baseline);
     final problems = {
       for (final i in _issues.where((i) => i.isError)) 'error: $i',
@@ -411,7 +455,7 @@ class Preflight {
   }
 
   TestRun? _testRun;
-  LineHits _hits = {};
+  LineHits? _hits;
 
   Future<String> _tests() async {
     if (!Directory('${repo.root}/test').existsSync()) {
@@ -431,7 +475,10 @@ class Preflight {
     facts['tests'] =
         '${run.passed.length} passed, ${run.failed.length} failed '
         '(${run.failed.length - fresh.length} known), ${run.skipped.length} skipped';
+    final settings = _hidingLines(repo.atBase('dart_test.yaml'));
     final problems = [
+      for (final line in _hidingLines(repo.read('dart_test.yaml')))
+        if (!settings.remove(line)) 'dart_test.yaml hides tests: $line',
       for (final name in fresh) 'failed: $name',
       for (final name in added) 'added to $knownFailuresPath: $name',
     ];
@@ -440,15 +487,44 @@ class Preflight {
     for (final name in fixed) {
       stdout.writeln('Passes now, remove it from $knownFailuresPath: $name');
     }
-    return '${facts['tests']}${fixed.isEmpty ? '' : ', ${fixed.length} listed tests pass now'}';
+    final nested = [
+      for (final path in repo.files)
+        if (path.endsWith('/pubspec.yaml'))
+          if (path.substring(0, path.length - 'pubspec.yaml'.length)
+              case final folder
+              when repo.files.any((f) => f.startsWith('${folder}test/')))
+            folder,
+    ];
+    return [
+      '${facts['tests']}',
+      if (fixed.isNotEmpty) '${fixed.length} listed tests pass now',
+      if (nested.isNotEmpty) 'not run: ${nested.join(', ')}',
+    ].join(', ');
   }
 
-  /// Runs every test, plus one that loads all of `lib/` for the coverage.
-  Future<double> runTests() async {
+  static final _hiding = RegExp(
+    r'^\s*(exclude_tags|include_tags|skip|paths|filename)\s*:',
+  );
+
+  static List<String> _hidingLines(String? settings) => [
+    for (final line in const LineSplitter().convert(settings ?? ''))
+      if (_hiding.hasMatch(line)) line.trim(),
+  ];
+
+  /// Runs every test, plus one that loads all of `lib/`, and returns the total
+  /// coverage, or null when it was not measured.
+  Future<double?> runTests() async {
+    final pubspec = repo.read('pubspec.yaml') ?? '';
+    if (!RegExp(r'^\s+flutter_test:', multiLine: true).hasMatch(pubspec)) {
+      throw StandardsError(
+        'Add flutter_test (sdk: flutter) to dev_dependencies. A package without '
+        'Flutter code needs it too.',
+      );
+    }
     final name = RegExp(
       r'^name:\s*(\S+)',
       multiLine: true,
-    ).firstMatch(repo.read('pubspec.yaml') ?? '')?[1];
+    ).firstMatch(pubspec)?[1];
     const loader = '$_work/load_all_test.dart';
     const json = '$_work/tests.json';
     const lcov = '$_work/lcov.info';
@@ -477,14 +553,17 @@ class Preflight {
     final report = repo.read(json);
     if (report == null) throw StandardsError('No test ran.\n$output');
     _testRun = TestRun.parse(report, repo.root, loader: loader);
-    _hits = parseLcov(repo.read(lcov) ?? '');
-    return totalCoverage(_hits);
+    final coverage = repo.read(lcov);
+    if (coverage == null) return null;
+    return totalCoverage(_hits = parseLcov(coverage));
   }
 
   Future<String> _coverage() async {
-    final total = totalCoverage(_hits);
+    final hits = _hits;
+    if (hits == null) throw StandardsError('The tests wrote no coverage.');
+    final total = totalCoverage(hits);
     final baseline = readBaseline(repo).coverage;
-    final change = ChangedCoverage.of(_hits, repo.changedLines);
+    final change = ChangedCoverage.of(hits, repo.changedLines);
     facts['coverage'] =
         '${change.percent}% of ${change.total} changed lines, $total% in total '
         '(baseline ${baseline ?? 'not recorded'})';
@@ -520,7 +599,9 @@ class Preflight {
     final subjects = repo
         .git(['log', '--format=%s', '${repo.mergeBase}..HEAD'])
         .split('\n');
-    final touched = tagged.where(repo.changed.containsKey).toList();
+    final touched = tagged
+        .where((path) => repo.changed.containsKey(path) && ran.contains(path))
+        .toList();
     if (repo.changed.keys.any(isLibCode) &&
         isFix(currentBranch(repo), subjects) &&
         touched.isEmpty) {
@@ -609,8 +690,10 @@ List<String> _entries(String? text) => [
 ];
 
 String currentBranch(Repo repo) =>
-    Platform.environment['GITHUB_HEAD_REF'] ??
-    repo.git(['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+    switch (Platform.environment['GITHUB_HEAD_REF']) {
+      final branch? when branch.isNotEmpty => branch,
+      _ => repo.git(['rev-parse', '--abbrev-ref', 'HEAD']).trim(),
+    };
 
 Future<String> installedFlutter(String root) async {
   final result = await Process.run('flutter', [

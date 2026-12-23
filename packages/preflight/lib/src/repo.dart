@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'change_rules.dart';
+
 /// A failure to show to the user without a stack trace.
 class StandardsError implements Exception {
   StandardsError(this.message);
@@ -44,6 +46,12 @@ class Config {
     }
     if ((values['base'] ?? '').isEmpty) {
       throw StandardsError('standards.yaml: base (a branch name) is missing.');
+    }
+    if (checkBranch(values['base']!) == null &&
+        !values['base']!.startsWith('release/')) {
+      throw StandardsError(
+        'standards.yaml: base must be the branch that everyone merges into.',
+      );
     }
     final languages = values['languages'] ?? '';
     return Config(
@@ -178,13 +186,14 @@ class Repo {
     return result;
   }();
 
-  /// 1-based numbers of the lines that are new or changed.
+  /// 1-based numbers of the new or changed lines of each Dart file.
   late final Map<String, Set<int>> changedLines = () {
     final result = parseChangedLines(
       git([
         '-c', 'core.quotePath=false', //
-        'diff', '-U0', '-M', '--no-color', '--no-ext-diff',
-        '--src-prefix=a/', '--dst-prefix=b/', mergeBase,
+        // As text, or .gitattributes could hide the lines of a Dart file.
+        'diff', '-U0', '-M', '--text', '--no-color', '--no-ext-diff',
+        '--src-prefix=a/', '--dst-prefix=b/', mergeBase, '--', '*.dart',
       ]),
     );
     for (final MapEntry(key: path, value: old) in changed.entries) {

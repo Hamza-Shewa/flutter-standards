@@ -49,6 +49,15 @@ class Standard {
 /// Only then may the baseline or the kind of repository change freely.
 bool isAdopting(Repo repo) => repo.atBase(pinPath) != repo.read(pinPath);
 
+/// Whether the baseline may take in the issues that exist now.
+bool mayRecordAgain(Repo repo) => isAdopting(repo) || recordsFirstTime(repo);
+
+/// True when the base branch says that its issues were not recorded yet.
+bool recordsFirstTime(Repo repo) => switch (repo.atBase(baselinePath)) {
+  final text? => Baseline.parse(text).pending,
+  null => false,
+};
+
 /// Everything that differs from the pinned standard.
 List<String> checkLock(Repo repo, Standard standard) {
   final problems = <String>[];
@@ -76,6 +85,9 @@ List<String> checkLock(Repo repo, Standard standard) {
   if (_blockIn(repo.read('AGENTS.md') ?? '') != standard.agentsBlock) {
     problems.add('AGENTS.md: the standards block is missing or was changed.');
   }
+  if (!_readsAgents(repo.read('CLAUDE.md') ?? '')) {
+    problems.add('CLAUDE.md: the line "@AGENTS.md" is missing.');
+  }
   if (repo.config!.hasUi) {
     final pubspec = repo.read('pubspec.yaml') ?? '';
     if (!pubspec.contains(uiTestDependency(standard.sha))) {
@@ -95,6 +107,8 @@ List<String> checkLock(Repo repo, Standard standard) {
   }
   if (!isAdopting(repo)) {
     problems.addAll(_configChanges(repo));
+  }
+  if (!mayRecordAgain(repo)) {
     final own = repo.read(baselinePath);
     final base = repo.atBase(baselinePath);
     problems.addAll([
@@ -133,6 +147,10 @@ List<String> _configChanges(Repo repo) {
       .toList();
 }
 
+/// Some agents read CLAUDE.md only. It can also be a link to AGENTS.md.
+bool _readsAgents(String claude) =>
+    claude.contains('@AGENTS.md') || _blockIn(claude) != null;
+
 String? _blockIn(String agents) {
   final start = agents.indexOf(_agentsStart);
   final end = agents.indexOf(_agentsEnd);
@@ -167,11 +185,13 @@ String withUiTestDependency(String pubspec, String sha) {
 List<String> setUp(Repo repo, Standard standard, {String? flutterVersion}) {
   final written = <String>[];
   void write(String path, String text) {
-    if (repo.read(path) == text) return;
+    final old = repo.read(path);
+    if (old == text) return;
     repo.file(path)
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(text);
-    written.add(path);
+    final replaced = old != null && standard.lockedFiles.containsKey(path);
+    written.add(replaced ? '$path (replaced)' : path);
   }
 
   void delete(String path) {
@@ -205,7 +225,10 @@ List<String> setUp(Repo repo, Standard standard, {String? flutterVersion}) {
         ? '${agents.trimRight()}\n\n${standard.agentsBlock}\n'
         : agents.replaceFirst(block, standard.agentsBlock),
   );
-  if (repo.read('CLAUDE.md') == null) write('CLAUDE.md', '@AGENTS.md\n');
+  final claude = repo.read('CLAUDE.md') ?? '';
+  if (!_readsAgents(claude)) {
+    write('CLAUDE.md', '@AGENTS.md\n${claude.isEmpty ? '' : '\n$claude'}');
+  }
 
   if (repo.config!.hasUi) {
     final pubspec = repo.read('pubspec.yaml');
@@ -236,12 +259,15 @@ List<String> setUp(Repo repo, Standard standard, {String? flutterVersion}) {
   return written;
 }
 
-/// The commit of the first (newest) tag in `git ls-remote --tags` output. An
+final _release = RegExp(r'\trefs/tags/v\d+\.\d+\.\d+(\^\{\})?$');
+
+/// The commit of the first (newest) release in `git ls-remote --tags` output.
+/// A tag such as v2.0.0-rc1 is not a release. An
 /// annotated tag has a second line, ending in `^{}`, with the commit itself.
 String? newestRelease(String lsRemote) {
   final lines = [
     for (final line in lsRemote.split('\n'))
-      if (line.contains('\t')) line.split('\t'),
+      if (_release.hasMatch(line)) line.split('\t'),
   ];
   if (lines.isEmpty) return null;
   final name = lines.first[1].replaceAll('^{}', '');

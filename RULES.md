@@ -26,7 +26,7 @@ That list can only shrink.
 | `analysis_options.yaml` is the generated file, unchanged. There is no second one in a subfolder | Checked |
 | No analyzer errors, and no new lint issues | Checked |
 | Changed Dart files are formatted with `dart format` | Checked |
-| A new `// ignore:` or `// ignore_for_file:` gives a reason: `// ignore: rule_name, because ...`. Rules that have a lint name in this document need a prefix: `// ignore: flutter_standards_rules/hardcoded_text, because ...` | Checked |
+| A new `// ignore:`, `// ignore_for_file:` or `// coverage:ignore-...` gives a reason: `// ignore: rule_name, because ...`. Rules that have a lint name in this document need a prefix: `// ignore: flutter_standards_rules/hardcoded_text, because ...` | Checked |
 | A feature keeps the folder layout its repository already uses | Review |
 | Comments explain why, not what | Review |
 
@@ -41,6 +41,14 @@ That list can only shrink.
 | Validation and flow decisions live in blocs or use cases, not in widgets | | Review |
 | High-level code depends on abstractions; concrete classes are wired in one place | | Review |
 
+What these rules cannot see, so a reviewer has to:
+
+- `ui_imports_infrastructure`: infrastructure that another file exports or
+  wraps, and packages that are not on its list.
+- `context_in_bloc`: a helper class that holds the context for the bloc.
+- `money_as_double`: it judges by names, so `double total` passes. It also
+  misses `num`, and a double inside another type.
+
 ## 4. Text and languages
 
 | Rule | Lint name | How |
@@ -48,6 +56,10 @@ That list can only shrink.
 | No user-facing text written directly in UI code | `hardcoded_text` | Checked |
 | A new translation key exists in every language file | | Checked |
 | Screens work right to left | | Checked by goldens |
+
+`hardcoded_text` finds text that goes straight to a widget, or to a function
+that has a `BuildContext`. It cannot see text that first goes through a variable
+that is not `const`, a model or the state of a bloc.
 
 ## 5. Semantic IDs
 
@@ -61,6 +73,13 @@ Automated tests and accessibility tools find a control by its semantic ID.
 | No customer data, such as an account, card or phone number | `semantic_id_customer_data` | Checked |
 | Unique on the screen | | Checked by `testScreen` |
 
+What these rules cannot see, so a reviewer has to:
+
+- `semantic_id_missing`: one ID around several controls counts for all of them.
+- `semantic_id_format`: IDs that a function returns, or that are joined with `+`.
+- `semantic_id_customer_data`: it judges by names, so a phone number in a
+  variable called `value` passes.
+
 On a new or changed screen, every issue in sections 4 and 5 must be fixed,
 including the old ones.
 
@@ -70,19 +89,28 @@ including the old ones.
 |---|---|
 | At least 80% of the changed lines that can run are covered by tests | Checked |
 | Total coverage does not fall below the baseline | Checked |
+| Nothing new in `dart_test.yaml` hides tests, such as `skip` or `exclude_tags` | Checked |
 | No test fails, except those listed in `tool/preflight/known_failing_tests.txt`. That list can only shrink | Checked |
 | At least one test is tagged `regression` | Checked |
 | A bug fix (a `fix/` or `hotfix/` branch, or a `fix` commit) adds or changes a test tagged `regression` | Checked |
 | The regression test failed before the fix | Review |
 | Assertions check behaviour, not only that nothing was thrown | Review |
 
+Tests run with `flutter test` in the root of the repository, so every kind of
+repository has `flutter_test` in `dev_dependencies`. Tests of a package in a
+subfolder do not run. The report names them.
+
 ### Screens (`app` and `ui_package`)
 
 A new or changed screen needs a `testScreen` test. It covers four states:
 loading, data, empty and error. A state that cannot happen needs a written
 reason. For each state it compares a golden image in every language, on a
-normal and a small phone. It also fails on overflow and on duplicate or badly
-formed semantic IDs.
+normal and a small phone. It also fails on overflow, on text that is cut off or
+that the font cannot draw, on states that look the same, and on duplicate or
+badly formed semantic IDs.
+
+A screen is a class whose name ends in `Page` or `Screen` and that extends a
+widget. In a `ui_package`, every widget is one.
 
 Taps and other actions need their own widget test. The coverage rule catches
 most that are missing. For a control made of parts, such as a code field with
@@ -99,6 +127,7 @@ systems. The report says when they were not compared.
 
 | Rule | How |
 |---|---|
+| What was checked is what is committed: no skipped files, no local package overrides | Checked |
 | No secrets, signing files or env files in git (`.env.example` is allowed) | Checked |
 | No known vulnerable, retracted or discontinued packages, unless a named person accepted the risk until a date | Checked |
 | Generated code is up to date | Checked |
@@ -110,7 +139,7 @@ systems. The report says when they were not compared.
 |---|---|---|---|
 | Branch | `<type>/<short-name>`, lower case, hyphens, at most 60 characters | `feature/card-limits` | Checked |
 | Branch types | `feature`, `fix`, `hotfix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `release` | | Checked |
-| File and folder | `snake_case`. Folders that already exist keep their name | `card_limits/` | Checked |
+| File and folder | `snake_case`, for new or renamed Dart files in `lib/` and `test/`. Folders that already exist keep their name | `card_limits/` | Checked |
 | Type | `UpperCamelCase`. Members and constants `lowerCamelCase` | `CardLimits`, `maxAmount` | Checked |
 | Main type of a file | A new file with a page, screen, dialog, sheet, bloc, cubit, state, event, service, repository, use case or model is named after it. The type may have a shared prefix | `CardLimitsPage` in `card_limits_page.dart` | Checked |
 | Boolean | Reads as a yes or no question | `isLocked`, `hasLimit` | Review |
@@ -159,9 +188,10 @@ repository decides.
 |---|---|
 | Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `revert` | Checked |
 | The scope is optional: one lower-case word for the area | Checked |
-| The first line has at most 72 characters and no full stop at the end | Checked |
+| The first line has at most 72 characters, more than one word after the type, and no full stop at the end | Checked |
 | The second line is empty | Checked |
 | `feat`, `fix`, `refactor`, `perf` and `revert` have a body that says why | Checked |
+| Commit under your own name, not that of a tool | Checked |
 | Each commit builds and does one thing | Review |
 
 Example:
@@ -178,7 +208,7 @@ The server refused it only after the customer had entered the code.
 |---|---|
 | Opened with `tool/pr.sh`, so the form is complete | Checked |
 | The title follows the rules for the first line of a commit message | Checked |
-| Every section is filled in. "Not applicable" needs a reason | Checked |
+| Every section is filled in, and no answer is used twice. "Not applicable" needs a reason | Checked |
 | "For the reviewer" says where to start, what needs care and what is mechanical | Checked that it is filled in |
 | Preflight passed on the exact commit | Checked |
 | No tool is credited as an author, co-author or helper | Checked for commits and pull requests |
@@ -191,10 +221,11 @@ agent that it starts.
 ### Required skills
 
 Run `tool/standards.sh skills` before anything else in a session. If a skill is
-missing, stop. Do not plan, edit, run or commit anything. Show the user the
+missing, or the command does not run, stop. Do not plan, edit, run or commit anything. Show the user the
 list and let them choose: they install the skills, or they agree that you run
 `tool/standards.sh skills --install`. Start only when nothing is missing.
-Never install a skill without that agreement.
+Never install a skill without that agreement. An agent that was started by
+another agent reports to it and stops.
 
 Load the matching skill before the work starts, without waiting to be asked.
 When a task matches several, load them all.

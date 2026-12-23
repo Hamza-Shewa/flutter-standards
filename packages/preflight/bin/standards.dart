@@ -93,10 +93,21 @@ Future<int> _run(List<String> args) async {
     case 'hooks':
       installHooks(repo).forEach(stdout.writeln);
     case 'check-push':
-      final problems = checkPush(repo, await utf8.decodeStream(stdin));
+      final problems = checkPush(
+        repo,
+        await utf8.decodeStream(stdin),
+        allowFailing: Platform.environment[allowFailingVariable] == '1',
+      );
       if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
     case 'check-message':
-      final problems = checkMessage(File(args[1]).readAsStringSync());
+      final message = File(args[1]).readAsStringSync();
+      final merging =
+          repo.tryGit(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD']) !=
+          null;
+      // Git writes the message of a merge.
+      final problems = merging && !creditsTool(message)
+          ? const <String>[]
+          : checkMessage(message);
       if (problems.isNotEmpty) {
         throw StandardsError(
           'Commit message refused:\n- ${problems.join('\n- ')}',
@@ -170,6 +181,10 @@ Future<int> _setUp(
       '',
     ].join('\n');
     Config.parse(text); // Refuse a bad value before it is written.
+    if (options['languages'] case final folder?
+        when !Directory('$root/$folder').existsSync()) {
+      throw StandardsError('--languages: there is no folder $folder.');
+    }
     file.writeAsStringSync(text);
     stdout.writeln('standards.yaml');
   }
@@ -212,7 +227,7 @@ Future<int> _update(String root) async {
   if (code == 0) {
     stdout.writeln(
       '\nRead CHANGELOG.md for what changed. Then: flutter pub get, '
-      'tool/standards.sh baseline, tool/preflight.sh, and commit.',
+      'tool/standards.sh baseline, commit, and tool/preflight.sh.',
     );
   }
   return code;

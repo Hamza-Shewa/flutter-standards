@@ -290,6 +290,7 @@ void main() {
         expect(hasRegressionTag(source), isTrue, reason: source);
       }
       expect(hasRegressionTag("test('regression', f)"), isFalse);
+      expect(hasRegressionTag("  // @Tags(['regression'])"), isFalse);
     });
 
     test('knows a bug fix by branch or commit', () {
@@ -376,6 +377,19 @@ void main() {
     test('a shared widget belongs to no screen of an app', () {
       expect(change('lib/shared/button.dart').classes, isEmpty);
     });
+    for (final (source, isScreen) in [
+      ('class NewPage<T> extends StatefulWidget {}', true),
+      ('class NewPage\n    extends BasePage<int> {}', true),
+      ('class NewScreen extends GetView<Controller> {}', true),
+      ('class NewPage extends Page<void> {}', false),
+      ('class NewPage {}', false),
+    ]) {
+      test('"$source" ${isScreen ? 'is' : 'is not'} a screen', () {
+        box.write('lib/new/new_page.dart', '$source\n');
+        final screens = ChangedScreens.of(box.repo(base: base));
+        expect(screens.classes, hasLength(isScreen ? 1 : 0));
+      });
+    }
     test('every widget of a UI package is a screen', () {
       expect(change('lib/shared/button.dart', kind: 'ui_package').classes, {
         'Button',
@@ -434,7 +448,20 @@ void main() {
         'i18n/en.json: new',
       ]);
     });
+    test('files of different modules are not compared', () {
+      expect(
+        missingTranslations({
+          'l/home_ar.json': '{"a": "x"}',
+          'l/home_en.json': '{"a": "x"}',
+          'l/pay_ar.json': '{"b": "x"}',
+          'l/pay_en.json': '{}',
+        }),
+        {'l/pay_en.json: b'},
+      );
+    });
     test('knows the language of common file names', () {
+      expect(languageOf('l/app_zh_Hant.arb'), 'zh');
+      expect(languageOf('l/fil.json'), 'fil');
       expect(languageOf('l10n/app_en.arb'), 'en');
       expect(languageOf('l/ar-LY.json'), 'ar');
       expect(languageOf('l/config.json'), isNull);
@@ -479,6 +506,8 @@ void main() {
       for (final path in [
         '.env',
         'a/.env.production',
+        'prod.env',
+        '.envrc',
         'app-envs.zip',
         'k/release.jks',
         'android/key.properties',
@@ -523,6 +552,23 @@ void main() {
       ]);
       expect(found.last.summary, contains('replaced by d'));
     });
+    test(
+      'an answer that is not a result is an error, not "no risks"',
+      () async {
+        final server = await HttpServer.bind('localhost', 0);
+        addTearDown(server.close);
+        server.listen((request) {
+          request.response
+            ..statusCode = 503
+            ..write('{"results":[{}]}')
+            ..close();
+        });
+        await expectLater(
+          queryOsv({'a': '1.0.0'}, url: 'http://localhost:${server.port}'),
+          throwsProblem,
+        );
+      },
+    );
     test('matches vulnerabilities to packages', () {
       final found = parseOsv([
         'a',

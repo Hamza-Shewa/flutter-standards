@@ -52,12 +52,22 @@ void main() {
       expect(size().codeLines, 30);
     });
 
-    test('a deleted file is a file without lines, a moved one has none', () {
+    test('a deleted file has no lines, and a moved one does not count', () {
       box
         ..delete('lib/gone.dart')
         ..git(['mv', 'lib/old.dart', 'lib/new.dart'])
         ..commit();
-      expect(size().lines, {'lib/gone.dart': 0, 'lib/new.dart': 0});
+      expect(size().lines, {'lib/gone.dart': 0});
+    });
+
+    test('Dart files that git calls binary still count', () {
+      box
+        ..write('.gitattributes', '*.dart binary\n')
+        ..write('lib/old.dart', '${lines(50)}y\n')
+        ..write('lib/a.dart', lines(7))
+        ..commit();
+      expect(size().lines['lib/old.dart'], 1);
+      expect(size().lines['lib/a.dart'], 7);
     });
 
     test('generated files, lock files and images do not count', () {
@@ -85,6 +95,12 @@ void main() {
         '(root)',
       ]);
     });
+  });
+
+  test('paths that differ only by case collide', () {
+    expect(caseCollisions(['lib/a.dart', 'lib/b.dart', 'LIB/A.dart']), [
+      'LIB/A.dart and lib/a.dart differ only by letter case.',
+    ]);
   });
 
   group('branch', () {
@@ -129,6 +145,11 @@ void main() {
         'fix: refuse the amount\n\nRefs: ABC-1',
         'says why',
       ),
+      (
+        'a body that only looks like a trailer',
+        'fix: refuse the amount\n\nCo-Authored-By: Sam <sam@example.com>',
+        'says why',
+      ),
       ('nothing in it', '# hint\n\n', 'empty'),
       (
         'a tool as co-author',
@@ -143,7 +164,21 @@ void main() {
     test('a person as co-author, or a tool as the topic, is fine', () {
       expect(creditsTool('Co-Authored-By: Sam <sam@example.com>'), isFalse);
       expect(creditsTool('docs: explain the cursor position'), isFalse);
-      expect(creditsTool('Generated with Codex'), isTrue);
+      expect(creditsTool('fix: a crash made with a long cursor'), isFalse);
+      for (final text in [
+        'Generated with Codex',
+        'Made with [Cursor](https://example.com)',
+        'Built using Copilot',
+        'Co-authored-by: google-labs-jules[bot] <x@example.com>',
+      ]) {
+        expect(creditsTool(text), isTrue, reason: text);
+      }
+    });
+    test('a reason that starts with a word and a colon is a reason', () {
+      expect(
+        checkMessage('fix: refuse the amount\n\nReason: the server is late.'),
+        isEmpty,
+      );
     });
 
     test('checks the commits of this branch, not merges or older ones', () {
@@ -157,6 +192,37 @@ void main() {
         ..git(['merge', '-q', '--no-ff', '-m', 'Merge side', 'side']);
       final problems = checkCommits(box.repo(base: base));
       expect(problems.single, contains('"side is bad"'));
+    });
+
+    test('nobody commits as a tool, and a merge does not credit one', () {
+      for (final (author, bad) in [
+        ('Copilot <x@example.com>', true),
+        ('Sam <noreply@anthropic.com>', true),
+        ('Claude Monet <claude@example.com>', false),
+      ]) {
+        final box = Sandbox();
+        final base = box.commit();
+        box.git([
+          'commit', '-q', '--allow-empty', '--author', author, //
+          '-m', 'docs: explain the setup',
+        ]);
+        expect(
+          checkCommits(box.repo(base: base)),
+          bad ? [contains('commit as yourself')] : isEmpty,
+          reason: author,
+        );
+      }
+      final box = Sandbox();
+      final base = box.commit();
+      box
+        ..git(['checkout', '-q', '-b', 'side'])
+        ..commit('docs: explain the setup')
+        ..git(['checkout', '-q', 'dev'])
+        ..git([
+          'merge', '-q', '--no-ff', '-m', 'Merge\n\nGenerated with Codex', //
+          'side',
+        ]);
+      expect(checkCommits(box.repo(base: base)), [contains('do not credit')]);
     });
   });
 
@@ -176,13 +242,22 @@ void main() {
         ..write('lib/limits/login_bloc.dart', 'class CoreLoginBloc {}\n')
         ..write('lib/limits/pay_usecase.dart', 'class PayUseCase {}\n')
         ..write('lib/limits/helpers.dart', 'int add(int a) => a;\n')
-        ..write('lib/limits/pin_sheet.dart', 'class _Pin {}\n');
+        ..write('lib/limits/pin_sheet.dart', 'class _Pin {}\n')
+        // "State" is only the end of another word here.
+        ..write('lib/limits/houses.dart', 'class RealEstate {}\n')
+        ..write('lib/limits/a.g.dart', '// GENERATED CODE\n');
       expect(names(), isEmpty);
     });
     for (final (name, path, source, expected) in [
       ('file', 'lib/cardLimits.dart', '', 'the file in snake_case'),
       ('folder', 'lib/newPages/a.dart', '', 'the folder in snake_case'),
       ('test file', 'test/A_test.dart', '', 'the file in snake_case'),
+      (
+        'file that only looks generated',
+        'lib/login.g.dart',
+        'class Login {}\n',
+        'only a generated file',
+      ),
       (
         'page in another file',
         'lib/login.dart',

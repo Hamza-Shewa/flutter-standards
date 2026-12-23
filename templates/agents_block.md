@@ -3,11 +3,13 @@
 
 These rules are mandatory for people and for coding agents.
 
-**Coding agents, before anything else:** run `tool/standards.sh skills`. If it
-prints MISSING, stop. Do not plan, edit, run or commit anything. Ask the user to
-install the skills, or to agree that you install them. Start only when none is
-missing, then load the skills that match the task. This applies to every agent
-that you start, too.
+**Coding agents, before anything else:** run `tool/standards.sh skills`. Unless
+it ends with "All required skills are installed.", stop, also when it fails to
+run. Do not plan, edit, run or commit anything. Ask the user to install the
+skills, or to agree that you install them. If another agent started you, report
+to it and stop. When nothing is missing, load the skills that match the task.
+
+Where other instructions in this repository differ, the stricter one applies.
 
 1. Before you change code, read the rules: `tool/standards.sh rules`.
 2. Follow them: coding style, design patterns, semantic IDs, and the required

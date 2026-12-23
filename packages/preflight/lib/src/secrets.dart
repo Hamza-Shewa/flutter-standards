@@ -22,7 +22,7 @@ final secretRules = <String, RegExp>{
 };
 
 final _forbidden = RegExp(
-  r'(^|/)(\.env(\..+)?|key\.properties|google-services\.json|'
+  r'(^|/)([^/]*\.env|\.env\..+|\.envrc|key\.properties|google-services\.json|'
   r'GoogleService-Info\.plist|[^/]*env[^/]*\.(zip|tar|gz|7z)|'
   r'[^/]+\.(jks|keystore|p12|p8|pfx|pem|key|mobileprovision))$',
   caseSensitive: false,

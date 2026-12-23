@@ -82,10 +82,12 @@ List<Issue> screenIssues(List<Issue> issues, Set<String> screenFiles) => [
     if (_screenRules.contains(i.code) && screenFiles.contains(i.path)) i,
 ];
 
-final _ignore = RegExp(r'//\s*ignore(_for_file)?\s*:');
+final _ignore = RegExp(
+  r'//\s*(ignore(_for_file)?\s*:|coverage:ignore-(file|line|start))',
+);
 final _reason = RegExp(r'\bbecause\s+\S+');
 
-/// New `// ignore:` comments, and whether each one gives a reason.
+/// New comments that switch off a lint rule or the coverage, and whether each one gives a reason.
 List<(String, {bool hasReason})> newIgnores(Repo repo) => [
   for (final MapEntry(key: path, value: lines) in repo.changedLines.entries)
     if (path.endsWith('.dart') && !isGenerated(path))

@@ -101,7 +101,10 @@ final _regressionTag = RegExp(
   r'''(@Tags\(\s*(const\s*)?|\btags:\s*)(\[[^\]]*)?['"]regression['"]''',
 );
 
-bool hasRegressionTag(String source) => _regressionTag.hasMatch(source);
+final _comment = RegExp(r'^\s*//.*$', multiLine: true);
+
+bool hasRegressionTag(String source) =>
+    _regressionTag.hasMatch(source.replaceAll(_comment, ''));
 
 final _fixCommit = RegExp(
   r'^(hot|bug)?fix(\([^)]*\))?!?:',

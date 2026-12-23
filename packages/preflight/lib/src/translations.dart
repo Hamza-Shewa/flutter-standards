@@ -2,8 +2,20 @@ import 'dart:convert';
 
 import 'repo.dart';
 
-/// `<file>: <key>` for every key that another language file has.
+/// `<file>: <key>` for every key that the same file of another language has.
+/// Files that differ only in their language belong together: `home_ar.json` and
+/// `home_en.json`.
 Set<String> missingTranslations(Map<String, String?> files) {
+  final modules = <String, Map<String, String?>>{};
+  files.forEach((path, text) {
+    final match = _languageFile.firstMatch(path)!;
+    final module = path.replaceRange(match.start, null, '${match[1]}*');
+    (modules[module] ??= {})[path] = text;
+  });
+  return {for (final module in modules.values) ..._missingIn(module)};
+}
+
+Set<String> _missingIn(Map<String, String?> files) {
   final keys = {
     for (final MapEntry(key: path, value: text) in files.entries)
       if (text != null)
@@ -28,7 +40,7 @@ Iterable<String> _keys(Map<String, dynamic> json, String prefix) sync* {
 }
 
 final _languageFile = RegExp(
-  r'(^|[_/-])([a-z]{2})([_-][A-Z]{2})?\.(json|arb)$',
+  r'(^|[_/-])([a-z]{2}|fil|ckb)([_-][A-Z][a-z]{3})?([_-][A-Z]{2})?\.(json|arb)$',
 );
 
 /// The language code of a translation file, or null when it is not one.

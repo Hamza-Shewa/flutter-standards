@@ -5,11 +5,14 @@ import 'analysis.dart';
 import 'baseline.dart';
 import 'change_rules.dart';
 import 'preflight.dart';
+import 'push_guard.dart';
 import 'repo.dart';
 import 'standard.dart';
 import 'test_run.dart';
 
-const draftPath = 'build/standards/pull_request.md';
+/// Each branch has its own draft, so that no text is used twice.
+String draftPath(String branch) =>
+    'build/standards/pull_request_${branch.replaceAll('/', '_')}.md';
 const _failedBanner = '> **Preflight failed. Do not merge.**';
 
 /// The sections of a pull request form: heading to text, without comments.
@@ -43,6 +46,7 @@ List<String> checkForm(
   List<String> screens = const [],
 }) {
   final sections = parseSections(body);
+  final seen = <String, String>{};
   final problems = <String>[
     if (creditsTool(body)) 'Do not credit a tool as author or helper.',
   ];
@@ -67,6 +71,11 @@ List<String> checkForm(
       continue;
     }
     final reason = _notApplicable.firstMatch(text);
+    // One reason can hold for more than one section.
+    if (reason == null) {
+      final first = seen.putIfAbsent(text.toLowerCase(), () => name);
+      if (first != name) problems.add('$name: says the same as "$first".');
+    }
     final words = (reason == null ? text : text.substring(reason.end))
         .split(RegExp(r'\s+'))
         .where((w) => RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(w))
@@ -122,7 +131,8 @@ class PullRequest {
 
   /// Writes the draft, or refreshes the parts that the tool fills in.
   void _writeDraft(Map<String, dynamic> facts, String repository) {
-    final draft = repo.file(draftPath)..parent.createSync(recursive: true);
+    final draft = repo.file(draftPath(currentBranch(repo)))
+      ..parent.createSync(recursive: true);
     var body = draft.existsSync() ? draft.readAsStringSync() : _template;
     // One report heading, not two, and nothing that could end the section.
     body = replaceSection(body, 'Preflight', repo.read(reportPath)!.trim());
@@ -195,7 +205,7 @@ class PullRequest {
         '- not run: _Write here: what was not checked, and why._',
       ].join('\n'),
     );
-    draft.writeAsStringSync(body);
+    draft.writeAsStringSync(refreshFacts(body, facts, _commit));
   }
 
   static final _id = RegExp(
@@ -256,6 +266,12 @@ class PullRequest {
 
   /// Opens the pull request, or updates the one that this branch has.
   Future<void> submit({String? title, bool allowFailing = false}) async {
+    final branch = currentBranch(repo);
+    if (branch == repo.config!.base) {
+      throw StandardsError(
+        'This is the base branch. Move the commits to a branch of their own.',
+      );
+    }
     final facts = _facts();
     final passed = facts['passed'] == true;
     if (!passed && !allowFailing) {
@@ -276,7 +292,7 @@ class PullRequest {
       'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', //
     ]);
     _writeDraft(facts, repository);
-    final body = repo.read(draftPath)!;
+    final body = repo.read(draftPath(branch))!;
     final problems = [
       for (final p in checkForm(
         body,
@@ -289,13 +305,26 @@ class PullRequest {
     ];
     if (problems.isNotEmpty) {
       throw StandardsError(
-        '${problems.join('\n')}\n\nFill in $draftPath, then run tool/pr.sh again.',
+        '${problems.join('\n')}\n\nFill in ${draftPath(branch)}, then run tool/pr.sh again.',
       );
     }
 
-    final branch = currentBranch(repo);
-    final pushed = repo.tryGit(['ls-remote', 'origin', 'refs/heads/$branch']);
-    if (pushed == null || !pushed.startsWith(_commit)) {
+    bool isPushed() =>
+        repo
+            .tryGit(['ls-remote', 'origin', 'refs/heads/$branch'])
+            ?.startsWith(_commit) ??
+        false;
+    // The push hook refuses a failed preflight, except from here.
+    if (!passed && !isPushed()) {
+      final push = Process.runSync(
+        'git',
+        ['push', '-u', 'origin', branch],
+        workingDirectory: repo.root,
+        environment: {allowFailingVariable: '1'},
+      );
+      if (push.exitCode != 0) throw StandardsError('${push.stderr}'.trim());
+    }
+    if (!isPushed()) {
       throw StandardsError(
         'Push this commit first: git push -u origin $branch',
       );
@@ -326,6 +355,34 @@ class PullRequest {
   }
 }
 
+/// Brings the numbers and links in a draft up to date with this run. What a
+/// person wrote stays.
+String refreshFacts(String body, Map<String, dynamic> facts, String commit) {
+  void line(String start, Object? value) => body = body.replaceAllMapped(
+    RegExp('^${RegExp.escape(start)}.*\$', multiLine: true),
+    (_) => '$start$value',
+  );
+  line('Size: ', '${facts['size']}.');
+  line('- analyze: ', facts['analysis'] ?? 'not run');
+  line('- tests: ', facts['tests'] ?? 'not run');
+  line('- coverage: ', facts['coverage'] ?? 'not run');
+  (facts['areas'] as Map<String, dynamic>? ?? {}).forEach((area, size) {
+    final start = '| `$area` | ';
+    final row = RegExp('^${RegExp.escape(start)}[^|]*\\|', multiLine: true);
+    body = row.hasMatch(body)
+        ? body.replaceFirst(row, '$start$size |')
+        : body.replaceFirstMapped(
+            RegExp(r'^\| Area \|.*\n\|[-|]*\n', multiLine: true),
+            (header) => '${header[0]}$start$size | _Write here_ |\n',
+          );
+  });
+  // The last picture of a row shows this commit.
+  return body.replaceAllMapped(
+    RegExp(r'/blob/[0-9a-f]{40}(/[^)|]*\) \|)$', multiLine: true),
+    (link) => '/blob/$commit${link[1]}',
+  );
+}
+
 String replaceSection(String body, String name, String text) {
   final heading = RegExp('^## ${RegExp.escape(name)}\$', multiLine: true);
   final start = heading.firstMatch(body);
@@ -341,10 +398,25 @@ String replaceSection(String body, String name, String text) {
 /// Records what is wrong today, so that only new problems fail. An existing
 /// baseline can only shrink, except in the change that moves to a new version.
 Future<Baseline> recordBaseline(Repo repo, Preflight preflight) async {
+  final existing = repo.read(baselinePath);
+  void write(Baseline baseline) => repo.file(baselinePath)
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(baseline.encode());
+  try {
+    await preflight.installPackages();
+  } on StandardsError catch (e) {
+    // Analysis without the packages finds other issues than with them.
+    if (existing == null) write(Baseline.notRecorded());
+    throw StandardsError(
+      '$e\n\nThe packages do not install, so the old issues were not recorded. '
+      'Fix that first, then run this again.',
+    );
+  }
   final issues = await preflight.analyze();
   final errors = issues.where((i) => i.isError).length;
-  if (errors > 0)
+  if (errors > 0) {
     stdout.writeln('$errors analyzer errors: preflight will fail.');
+  }
   double? coverage;
   try {
     coverage = await preflight.runTests();
@@ -352,14 +424,11 @@ Future<Baseline> recordBaseline(Repo repo, Preflight preflight) async {
     stdout.writeln('Coverage was not recorded. $e');
   }
   final counts = countIssues(issues);
-  final existing = repo.read(baselinePath);
-  final baseline = existing == null || isAdopting(repo)
+  final baseline = existing == null || mayRecordAgain(repo)
       ? Baseline(issues: counts, coverage: coverage)
       : Baseline.parse(
           existing,
         ).renamed(repo.changed).shrunkTo(counts, coverage);
-  repo.file(baselinePath)
-    ..parent.createSync(recursive: true)
-    ..writeAsStringSync(baseline.encode());
+  write(baseline);
   return baseline;
 }

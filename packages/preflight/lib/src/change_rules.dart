@@ -20,7 +20,7 @@ class ChangeSize {
 
   /// Reads `git diff --numstat -z -M`. Generated files, lock files, images,
   /// fonts and the locked files do not count. A deleted file counts as a file
-  /// but not by its lines, and a moved file only by what changed in it.
+  /// but not by its lines, and a moved file only if something changed in it.
   factory ChangeSize.of(Repo repo) {
     final lines = <String, int>{};
     void add(String path, int count) {
@@ -36,9 +36,12 @@ class ChangeSize {
       final fields = parts[i].split('\t');
       if (fields.length < 3) continue;
       // A renamed file has an empty path, then the old and the new path.
-      final path = fields[2].isEmpty ? parts[i += 2] : fields[2];
-      final count =
-          (int.tryParse(fields[0]) ?? 0) + (int.tryParse(fields[1]) ?? 0);
+      final moved = fields[2].isEmpty;
+      final path = moved ? parts[i += 2] : fields[2];
+      final count = path.endsWith('.dart') && fields[0] == '-'
+          ? repo.changedLines[path]?.length ?? 0
+          : (int.tryParse(fields[0]) ?? 0) + (int.tryParse(fields[1]) ?? 0);
+      if (moved && count == 0) continue;
       add(path, repo.file(path).existsSync() ? count : 0);
     }
     for (final MapEntry(key: path, value: old) in repo.changed.entries) {
@@ -115,7 +118,9 @@ String? checkBranch(String branch) =>
 final _subject = RegExp(
   '^(${commitTypes.join('|')})(\\([a-z0-9][a-z0-9_-]*\\))?!?: (\\S.*)\$',
 );
-final _trailer = RegExp(r'^[A-Za-z][A-Za-z-]*: ');
+final _trailer = RegExp(
+  r'^([A-Z][a-z]+(-[A-Za-z]+)+|Refs?|Closes|Fixes|Resolves|Issue|Ticket): ',
+);
 
 /// Problems with the first line of a commit message, or a pull request title.
 List<String> checkSubject(String subject) {
@@ -132,14 +137,39 @@ List<String> checkSubject(String subject) {
 }
 
 final _toolCredit = RegExp(
-  r'(co-?authored-by|generated (with|by)|written (with|by)|assisted[- ]by)'
-  r'[^\n]*\b(claude|anthropic|copilot|cursor|codex|openai|chatgpt|gemini|devin|'
-  r'aider|windsurf)\b|\bclaude-session:',
+  '(co-?authored-by:[^\\n]*\\b|'
+  '\\b(generated|written|made|created|built|coded|assisted)[- ](with|by|using)'
+  '\\W+(the )?)($_tools)\\b|\\bclaude-session:',
+  caseSensitive: false,
+);
+const _tools =
+    'claude|anthropic|copilot|cursor|codex|openai|chatgpt|gemini|'
+    'devin|aider|windsurf|google-labs-jules';
+
+/// The name and address that a tool commits with. "Claude" alone can be a
+/// person, so that one is known by its address.
+final _toolIdentity = RegExp(
+  r'^(claude code|copilot|cursor( agent)?|cursoragent|codex|chatgpt|gemini|'
+  r'devin( ai)?|devin-ai-integration|aider|windsurf|google-labs-jules)'
+  r'(\[bot\])? <|@(anthropic|cursor|openai)\.com>',
   caseSensitive: false,
 );
 
 /// People answer for a change, so no AI tool is named as its author or helper.
 bool creditsTool(String text) => _toolCredit.hasMatch(text);
+
+const _noCredit = 'do not credit a tool as author or helper.';
+
+/// Paths that are one file on a disk that ignores case, such as on macOS.
+List<String> caseCollisions(Iterable<String> paths) {
+  final seen = <String, String>{};
+  return [
+    for (final path in paths)
+      if (seen.putIfAbsent(path.toLowerCase(), () => path) case final first
+          when first != path)
+        '$path and $first differ only by letter case.',
+  ];
+}
 
 /// Problems with a whole commit message. Lines with `#` are git's own hints.
 List<String> checkMessage(String message) {
@@ -159,44 +189,64 @@ List<String> checkMessage(String message) {
       'leave the second line empty.',
     if (_explained.contains(type) && body.every(_trailer.hasMatch))
       'a "$type" commit needs a body that says why.',
-    if (creditsTool(message)) 'do not credit a tool as author or helper.',
+    if (creditsTool(message)) _noCredit,
   ];
 }
 
-/// Every commit of this branch that breaks the rules. Merges do not count.
+/// Every commit of this branch that breaks the rules. A merge has no message of
+/// its own, so it only must not name a tool.
 List<String> checkCommits(Repo repo) {
   final log = repo.git([
-    'log', '--no-merges', '-z', '--format=%h%n%B', //
+    'log', '-z', '--format=%h %p%n%an <%ae>%n%cn <%ce>%n%B', //
     '${repo.mergeBase}..HEAD',
   ]);
   return [
     for (final entry in log.split('\u0000'))
       if (entry.trim().isNotEmpty)
-        if (entry.split('\n') case [final sha, final subject, ...])
-          for (final problem in checkMessage(
-            entry.substring(entry.indexOf('\n') + 1),
-          ))
-            '$sha "$subject": $problem',
+        if (entry.split('\n') case [
+          final commits,
+          final author,
+          final committer,
+          final subject,
+          ...final body,
+        ])
+          for (final problem in [
+            if (commits.split(' ').length > 2)
+              ...creditsTool([subject, ...body].join('\n')) ? [_noCredit] : []
+            else
+              ...checkMessage([subject, ...body].join('\n')),
+            if ([author, committer].any(_toolIdentity.hasMatch))
+              'commit as yourself, not as a tool.',
+          ])
+            '${commits.split(' ').first} "$subject": $problem',
   ];
 }
 
-const _roles = [
-  'page', 'screen', 'dialog', 'sheet', 'bloc', 'cubit', 'state', 'event', //
-  'service', 'repository', 'usecase', 'model',
-];
+const _roles =
+    'page|screen|dialog|sheet|bloc|cubit|state|event|service|repository|'
+    'use_?case|model';
+final _roleFile = RegExp('(^|_)($_roles)\$');
+final _roleType = RegExp(
+  '[a-z0-9](Page|Screen|Dialog|Sheet|Bloc|Cubit|State|Event|Service|'
+  r'Repository|Use[Cc]ase|Model)$',
+);
 final _type = RegExp(
   r'^(?:(?:abstract|base|final|interface|sealed|mixin) )*'
   r'(?:class|enum|mixin|extension type(?: const)?) ([A-Z]\w*)',
   multiLine: true,
 );
+final _saysGenerated = RegExp('generated', caseSensitive: false);
 final _snake = RegExp(r'^[a-z][a-z0-9]*(_[a-z0-9]+)*$');
 
 /// Naming problems in files and folders that this change adds.
 List<String> checkNames(Repo repo) {
   final problems = <String>{};
   for (final MapEntry(key: path, value: old) in repo.changed.entries) {
-    if (!path.endsWith('.dart') || isGenerated(path) || old == path) continue;
     if (!path.startsWith('lib/') && !path.startsWith('test/')) continue;
+    if (isGenerated(path) && !_saysGenerated.hasMatch(repo.read(path) ?? '')) {
+      problems.add('$path: only a generated file may have such a name.');
+    }
+    if (!path.endsWith('.dart') || isGenerated(path) || old == path) continue;
     final folders = path.split('/');
     final name = folders.removeLast().replaceFirst(RegExp(r'\.dart$'), '');
     if (!_snake.hasMatch(name)) {
@@ -212,14 +262,13 @@ List<String> checkNames(Repo repo) {
     if (!path.startsWith('lib/')) continue;
 
     final types = [
-      for (final m in _type.allMatches(repo.read(path) ?? ''))
-        m[1]!.toLowerCase(),
+      for (final m in _type.allMatches(repo.read(path) ?? '')) m[1]!,
     ];
     final plain = name.replaceAll('_', '');
     // A shared prefix on the type is fine: CoreLoginBloc in login_bloc.dart.
     if (types.isNotEmpty &&
-        !types.any((t) => t.endsWith(plain)) &&
-        [plain, ...types].any((n) => _roles.any(n.endsWith))) {
+        !types.any((t) => t.toLowerCase().endsWith(plain)) &&
+        (_roleFile.hasMatch(name) || types.any(_roleType.hasMatch))) {
       problems.add(
         '$path: name the file after its main type, for example '
         'LoginPage in login_page.dart.',

@@ -25,6 +25,7 @@ void main() {
       ('an unknown kind', 'kind: game\nbase: dev'),
       ('an unknown key', 'kind: app\nbase: dev\nskip: tests'),
       ('no base', 'kind: app'),
+      ('a feature branch as base', 'kind: app\nbase: feature/x'),
       ('a line without a colon', 'kind: app\nbase: dev\nhello'),
     ]) {
       test('refuses $name', () {
