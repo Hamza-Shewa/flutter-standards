@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_standards_preflight/src/analysis.dart';
 import 'package:flutter_standards_preflight/src/audit.dart';
@@ -20,6 +21,47 @@ Issue issue(String path, String code, {String severity = 'INFO'}) =>
     Issue(path, 1, code, severity, 'message');
 
 void main() {
+  test('files in any encoding are searched for secrets', () {
+    final box = Sandbox();
+    final secret = 'token = AKIA${'A' * 16}';
+    for (final (name, bytes) in [
+      ('utf8', utf8.encode('مفتاح $secret')),
+      ('latin1', latin1.encode('clé $secret')),
+      (
+        'utf16',
+        [
+          255,
+          254,
+          for (final c in secret.codeUnits) ...[c, 0],
+        ],
+      ),
+    ]) {
+      File('${box.root}/$name.txt').writeAsBytesSync(bytes);
+      expect(
+        scanForSecrets(name, box.repo().readRaw('$name.txt')).single.rule,
+        'aws-access-key',
+        reason: name,
+      );
+    }
+  });
+
+  test('the report names files with new exceptions', () {
+    final box = Sandbox()
+      ..write(allowlistPath, '# About\nlib/a.dart sentry-dsn # fake\n');
+    final base = box.commit();
+    expect(newExceptions(box.repo(base: base)), isEmpty);
+    box
+      ..write(
+        allowlistPath,
+        '# More\nlib/a.dart sentry-dsn # fake\nlib/** gitlab-token # x\n',
+      )
+      ..write(knownFailuresPath, 'test/a_test.dart::a\n');
+    expect(newExceptions(box.repo(base: base)), [
+      (allowlistPath, 1),
+      (knownFailuresPath, 1),
+    ]);
+  });
+
   test('a table cell of the report stays on one line', () {
     expect(tableCell('one | two\n\n  three\n'), r'one \| two three');
   });

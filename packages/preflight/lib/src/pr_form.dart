@@ -39,6 +39,7 @@ List<String> checkForm(
   String body, {
   required String template,
   required String commit,
+  required String base,
   List<String> screens = const [],
 }) {
   final sections = parseSections(body);
@@ -62,7 +63,7 @@ List<String> checkForm(
       continue;
     }
     if (name == 'Preflight') {
-      problems.addAll(_checkReport(text, commit));
+      problems.addAll(_checkReport(text, commit, base));
       continue;
     }
     final reason = _notApplicable.firstMatch(text);
@@ -84,10 +85,12 @@ List<String> checkForm(
   return problems;
 }
 
-List<String> _checkReport(String report, String commit) => [
+List<String> _checkReport(String report, String commit, String base) => [
   if (!report.contains('# Preflight: PASSED')) 'Preflight: it did not pass.',
   if (!report.contains('Commit: `$commit`'))
     'Preflight: the report is not for commit ${commit.substring(0, 8)}.',
+  if (!report.contains('Compared with: `origin/$base`'))
+    'Preflight: it did not compare with $base.',
   if (report.contains('uncommitted changes'))
     'Preflight: it ran with uncommitted changes.',
   if (report.contains('Incomplete run')) 'Preflight: the run was incomplete.',
@@ -234,7 +237,7 @@ class PullRequest {
                 'view',
                 number,
                 '--json',
-                'title,body,headRefOid',
+                'title,body,headRefOid,baseRefName',
               ]),
             )
             as Map<String, dynamic>;
@@ -244,6 +247,7 @@ class PullRequest {
         pr['body'] as String,
         template: _template,
         commit: pr['headRefOid'] as String,
+        base: pr['baseRefName'] as String,
       ),
     ];
     if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
@@ -278,6 +282,7 @@ class PullRequest {
         body,
         template: _template,
         commit: _commit,
+        base: repo.config!.base,
         screens: (facts['screens'] as List? ?? []).cast<String>(),
       ))
         if (passed || p != 'Preflight: it did not pass.') p,

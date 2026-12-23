@@ -118,6 +118,27 @@ void main() {
       box.write('standards.yaml', 'kind: app\nbase: dev\n');
     }, 'kind can only change');
 
+    for (final (name, yaml) in [
+      ('base', 'kind: app\nbase: mine\nlanguages: assets/i18n\n'),
+      ('languages', 'kind: app\nbase: dev\n'),
+    ]) {
+      test('the setting "$name" changes', () {
+        box.write(
+          'standards.yaml',
+          'kind: app\nbase: dev\nlanguages: assets/i18n\n',
+        );
+        final repo = Repo(
+          box.root,
+          config: Config.parse(yaml),
+          baseRef: box.commit(),
+        );
+        expect(
+          checkLock(repo, standard),
+          contains('standards.yaml: $name can only change with a new version.'),
+        );
+      });
+    }
+
     test('the version is not released', () {
       standardBox.commit('not tagged');
       final loose = Standard(standardBox.root);
@@ -165,6 +186,12 @@ void main() {
       expect(lock(base: base), contains(contains('avoid_print 2 -> 3')));
       box.delete(baselinePath);
       expect(lock(base: base), contains(contains('was deleted')));
+    });
+    test('may not appear later, or it would hide new issues', () {
+      box.delete(baselinePath);
+      final without = box.commit('lost');
+      box.write(baselinePath, withIssues(1));
+      expect(lock(base: without), contains(contains('avoid_print 0 -> 1')));
     });
     test('may grow with a new version of the standard', () {
       final newer = releasedStandard(standardBox, tag: 'v1.1.0');

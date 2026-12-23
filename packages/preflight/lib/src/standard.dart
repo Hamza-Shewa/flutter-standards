@@ -94,28 +94,43 @@ List<String> checkLock(Repo repo, Standard standard) {
     problems.add('$pinPath: goes back to an older version.');
   }
   if (!isAdopting(repo)) {
-    final kind = repo.atBase('standards.yaml');
-    if (kind != null && Config.parse(kind).kind != repo.config!.kind) {
-      problems.add('standards.yaml: kind can only change with a new version.');
-    }
+    problems.addAll(_configChanges(repo));
     final own = repo.read(baselinePath);
     final base = repo.atBase(baselinePath);
-    if (base != null) {
-      problems.addAll([
-        for (final growth
-            in own == null
-                ? ['the file was deleted']
-                : Baseline.parse(
-                    own,
-                  ).growthSince(Baseline.parse(base).renamed(repo.changed)))
-          '$baselinePath grew: $growth',
-      ]);
-    }
+    problems.addAll([
+      for (final growth
+          in own == null
+              ? [if (base != null) 'the file was deleted']
+              : Baseline.parse(own).growthSince(
+                  base == null
+                      ? Baseline(issues: {}, coverage: null)
+                      : Baseline.parse(base).renamed(repo.changed),
+                ))
+        '$baselinePath grew: $growth',
+    ]);
   }
   return [
     ...problems,
     if (problems.isNotEmpty) 'To repair: tool/standards.sh setup',
   ];
+}
+
+/// Settings that would switch checks off. A new `base` also changes what this
+/// compares with; `tool/pr.sh` therefore checks the real target of the pull
+/// request against the report.
+List<String> _configChanges(Repo repo) {
+  final text = repo.atBase('standards.yaml');
+  if (text == null) return [];
+  final before = Config.parse(text);
+  final now = repo.config!;
+  return [
+        if (before.kind != now.kind) 'kind',
+        if (before.base != now.base) 'base',
+        if (before.languages != null && before.languages != now.languages)
+          'languages',
+      ]
+      .map((k) => 'standards.yaml: $k can only change with a new version.')
+      .toList();
 }
 
 String? _blockIn(String agents) {

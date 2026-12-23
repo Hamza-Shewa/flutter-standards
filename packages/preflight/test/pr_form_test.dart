@@ -9,7 +9,7 @@ void main() {
   ).readAsStringSync();
   final commit = 'a' * 40;
   final report =
-      '# Preflight: PASSED\n\n- Commit: `$commit` on `feature/x`\n\n| Step | Result |';
+      '# Preflight: PASSED\n\n- Commit: `$commit` on `feature/x`\n- Compared with: `origin/dev` at `12345678`\n\n| Step | Result |';
 
   String filled() {
     var body = template.replaceFirst('- [ ] Feature', '- [x] Feature');
@@ -25,7 +25,13 @@ void main() {
   }
 
   List<String> check(String body, {List<String> screens = const []}) =>
-      checkForm(body, template: template, commit: commit, screens: screens);
+      checkForm(
+        body,
+        template: template,
+        commit: commit,
+        base: 'dev',
+        screens: screens,
+      );
 
   test('a complete form passes', () => expect(check(filled()), isEmpty));
 
@@ -49,6 +55,12 @@ void main() {
       );
     });
   }
+
+  test('a report that compared with another branch fails', () {
+    expect(check(filled().replaceFirst('origin/dev', 'origin/mine')), [
+      'Preflight: it did not compare with dev.',
+    ]);
+  });
 
   test('a forgotten placeholder fails', () {
     final body = replaceSection(

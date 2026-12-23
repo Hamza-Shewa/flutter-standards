@@ -81,6 +81,8 @@ class Preflight {
         '- Working tree: **uncommitted changes** (this run does not prove the commit)',
       if (skipOsv)
         '- **Incomplete run**: the vulnerability lookup was skipped (--skip-osv)',
+      for (final (path, count) in newExceptions(repo))
+        '- **Review first:** `$path` has $count new lines, which allow something',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
       '- Run by: ${repo.tryGit(['config', 'user.name'])?.trim()} on '
@@ -251,17 +253,12 @@ class Preflight {
     final allowances = SecretAllowance.parse(repo.read(allowlistPath));
     final problems = [
       for (final a in allowances)
-        if (!a.hasReason) '$allowlistPath: "${a.source}" gives no reason.',
+        if (a.rule == null || !a.hasReason)
+          '$allowlistPath: "${a.source}" must name a rule and give a reason.',
     ];
     for (final path in repo.files) {
-      String? text;
-      try {
-        text = repo.read(path);
-      } on FileSystemException {
-        text = null; // Not text.
-      }
       problems.addAll([
-        for (final finding in scanForSecrets(path, text))
+        for (final finding in scanForSecrets(path, repo.readRaw(path)))
           if (!allowances.any((a) => a.allows(finding))) '$finding',
       ]);
     }
@@ -426,7 +423,7 @@ class Preflight {
     final run = _testRun!;
     final known = parseKnownFailures(repo.read(knownFailuresPath));
     final knownAtBase = repo.atBase(knownFailuresPath);
-    final added = knownAtBase == null
+    final added = knownAtBase == null && isAdopting(repo)
         ? <String>{}
         : known.difference(parseKnownFailures(knownAtBase));
     final fresh = run.failed.difference(known);
@@ -588,6 +585,20 @@ class Preflight {
 Baseline readBaseline(Repo repo) => switch (repo.read(baselinePath)) {
   final text? => Baseline.parse(text),
   null => Baseline(issues: {}, coverage: null),
+};
+
+/// Lines that this change adds to the files that let a problem through.
+List<(String, int)> newExceptions(Repo repo) => [
+  for (final path in [allowlistPath, risksPath, knownFailuresPath])
+    if (_entries(repo.read(path)).difference(_entries(repo.atBase(path)))
+        case final added when added.isNotEmpty)
+      (path, added.length),
+];
+
+Set<String> _entries(String? text) => {
+  for (final line in const LineSplitter().convert(text ?? ''))
+    if (RegExp('[A-Za-z0-9]').hasMatch(line) && !line.startsWith('#'))
+      line.trim(),
 };
 
 String currentBranch(Repo repo) =>
