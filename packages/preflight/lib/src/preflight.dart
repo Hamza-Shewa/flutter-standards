@@ -89,8 +89,11 @@ class Preflight {
       if (_onlyOldSecrets) onlyOldSecrets,
       // Nothing can tell these from code that somebody wrote or changed.
       for (final MapEntry(key: path, value: old) in repo.changed.entries)
-        if (isGenerated(path) && (old == null || _randomFile.hasMatch(path)))
-          '- **Review first:** `$path` is ${old == null ? 'a new generated file' : 'generated, but its numbers cannot be checked'}',
+        if (isGenerated(path))
+          if (old != path)
+            '- **Review first:** `$path` is a new generated file'
+          else if (_randomFile.hasMatch(path) || !_usesBuildRunner)
+            '- **Review first:** `$path` is generated, but this run could not check all of it',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
       if (!isAdopting(repo) &&
@@ -300,6 +303,18 @@ class Preflight {
       problems.addAll(found);
       if (found.isNotEmpty && repo.changed.containsKey(path)) onlyOld = false;
     }
+    for (final (path, text) in repo.sentVersions()) {
+      for (final finding in scanForSecrets(path, text)) {
+        final problem = '$finding';
+        if (allowances.any((a) => a.allows(finding))) continue;
+        onlyOld = false;
+        if (problems.contains(problem)) continue;
+        problems.add(
+          '$problem (in an earlier commit of this branch: rewrite that commit, '
+          'because a push sends it too)',
+        );
+      }
+    }
     _onlyOldSecrets = problems.isNotEmpty && onlyOld;
     if (problems.isNotEmpty) _fail(problems);
     return '${allowances.length} reviewed exceptions';
@@ -325,6 +340,11 @@ class Preflight {
     return version;
   }
 
+  bool get _usesBuildRunner => RegExp(
+    r'^\s+build_runner:',
+    multiLine: true,
+  ).hasMatch(repo.read('pubspec.yaml') ?? '');
+
   static final _randomFile = RegExp(r'(^|/)env[^/]*\.g\.dart$');
 
   Future<void> installPackages() => _exec('flutter', ['pub', 'get']);
@@ -335,10 +355,7 @@ class Preflight {
   }
 
   Future<String> _generatedCode() async {
-    final pubspec = repo.read('pubspec.yaml') ?? '';
-    if (!RegExp(r'^\s+build_runner:', multiLine: true).hasMatch(pubspec)) {
-      return 'nothing to generate';
-    }
+    if (!_usesBuildRunner) return 'nothing to generate';
     // Obfuscated env files have other numbers on every build.
     final random = _randomFile;
     Map<String, String> snapshot() => {

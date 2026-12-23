@@ -82,8 +82,9 @@ bool provesCommit(String report, String sha) =>
 
 /// A secret stays in the history of the server, whatever happens to the branch.
 bool addsNoSecret(String report) =>
-    report.contains('\n| Secret scan | PASS |') ||
-    report.contains('\n$onlyOldSecrets\n');
+    report.contains('\n| Files match the commit | PASS |') &&
+    (report.contains('\n| Secret scan | PASS |') ||
+        report.contains('\n$onlyOldSecrets\n'));
 
 bool _isAbout(String report, String sha) =>
     report.contains('Commit: `$sha`') &&

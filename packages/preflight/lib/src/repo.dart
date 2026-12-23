@@ -124,6 +124,28 @@ class Repo {
     return result.stdout as String;
   }
 
+  /// Every version of a file in the commits of this branch, as (path, text).
+  /// A push sends all of them, also those that a later commit deleted.
+  List<(String, String)> sentVersions() => [
+    for (final line in const LineSplitter().convert(
+      git([
+        'rev-list', '--objects', '--filter=object:type=blob', 'HEAD', //
+        '--not', baseRef,
+      ]),
+    ))
+      if (line.indexOf(' ') case final space when space > 0)
+        (
+          line.substring(space + 1),
+          Process.runSync(
+                'git',
+                ['cat-file', 'blob', line.substring(0, space)],
+                workingDirectory: root,
+                stdoutEncoding: latin1,
+              ).stdout
+              as String,
+        ),
+  ];
+
   String? tryGit(List<String> args) {
     try {
       return git(args);

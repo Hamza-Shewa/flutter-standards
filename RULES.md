@@ -128,7 +128,7 @@ systems. The report says when they were not compared.
 | Rule | How |
 |---|---|
 | What was checked is what is committed: no skipped files, no local package overrides | Checked |
-| No secrets, signing files or env files in git (`.env.example` is allowed) | Checked |
+| No secrets, signing files or env files in git, also not in an earlier commit of the branch (`.env.example` is allowed) | Checked |
 | No known vulnerable, retracted or discontinued packages, unless a named person accepted the risk until a date | Checked |
 | Generated code is up to date. New generated files, and env files with random numbers, are listed in the report for the reviewer | Checked |
 | The Flutter version is the one in `.flutter-version` | Checked |

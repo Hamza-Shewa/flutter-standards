@@ -282,8 +282,9 @@ class PullRequest {
     }
     if (!addsNoSecret(repo.read(reportPath) ?? '')) {
       throw StandardsError(
-        'This branch adds a secret, or the secret scan did not run. Fix that '
-        'first: --allow-failing does not cover it.',
+        'This branch adds a secret or changes a file with one, or the scan did '
+        'not see the files of the commit. Fix that first: --allow-failing does '
+        'not cover it.',
       );
     }
     final subject = title ?? repo.git(['log', '-1', '--format=%s']).trim();

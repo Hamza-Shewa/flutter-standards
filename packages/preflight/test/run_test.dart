@@ -460,6 +460,25 @@ void main() {
       );
     });
 
+    test('lists a generated file that was renamed or not checked', () {
+      app
+        ..write('lib/b.g.dart', '// GENERATED CODE\nint a = 1;\nint b = 2;\n')
+        ..write('lib/c.g.dart', '// GENERATED CODE\n')
+        ..commit('chore: generate two files')
+        ..git(['push', '-q', 'origin', 'HEAD:dev'])
+        ..git(['fetch', '-q'])
+        ..git(['mv', 'lib/b.g.dart', 'lib/d.g.dart'])
+        ..write('lib/c.g.dart', '// GENERATED CODE\nint c = 1;\n')
+        ..write(
+          'pubspec.yaml',
+          app.repo().read('pubspec.yaml')!.replaceAll('build_runner', 'other'),
+        )
+        ..commit('chore: rename a file');
+      project.preflight();
+      expect(project.report, contains('`lib/d.g.dart` is a new generated'));
+      expect(project.report, contains('`lib/c.g.dart` is generated, but'));
+    });
+
     test('does not put back an env file that somebody edited', () {
       app
         ..write('lib/env.g.dart', '// GENERATED CODE\nfinal key = steal();\n')
@@ -670,6 +689,23 @@ void main() {
         ..write('lib/a.dart', source)
         ..commit('feat: add a key\n\nThe server needs it.');
       expect(project.preflight(), contains('Secret scan'));
+      expect(
+        pr(['--allow-failing']).stderr,
+        contains('This branch adds a secret'),
+      );
+    });
+
+    test('a secret that a later commit deleted is still found', () {
+      app
+        ..write('lib/a.dart', source)
+        ..commit('feat: add a key\n\nThe server needs it.')
+        ..write('lib/a.dart', 'int one() => 1; // more\n')
+        ..commit('chore: remove the key');
+      expect(project.preflight(), contains('Secret scan'));
+      expect(
+        app.repo().read('build/preflight/secret_scan.log'),
+        contains('in an earlier commit of this branch'),
+      );
       expect(
         pr(['--allow-failing']).stderr,
         contains('This branch adds a secret'),

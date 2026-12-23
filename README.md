@@ -106,7 +106,7 @@ Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
 | Size | Split the pull request, see section 9 of the rules |
 | Names, Commit messages | See sections 8 and 10. Before a push, `git commit --amend` or `git rebase` changes a message |
 | Case-colliding paths | Rename one of the files |
-| Secret scan | Remove the secret and replace it at its source: it stays in the git history. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
+| Secret scan | Remove the secret and replace it at its source: it stays in the git history. When it says "in an earlier commit", rewrite that commit before you push. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
 | Translations | Add the key to every language file |
 | Flutter version | Install the version in `.flutter-version` |
 | Dependencies | Fix `flutter pub get` in a clean clone. Steps that need the packages do not run until then |

@@ -7,6 +7,7 @@ Each version says what a repository must do to move to it.
 Closes four gaps in the checks. To move to it: `tool/standards.sh update`.
 
 - `tool/pr.sh --allow-failing` refuses a branch that adds a secret.
+- The secret scan reads every commit of the branch, not only the last one.
 - A changed `dart_test.yaml` may contain only tag names, comments, `timeout`
   and `concurrency`.
 - An env file with random numbers must match the generated one in all else.
