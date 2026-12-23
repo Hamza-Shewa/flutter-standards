@@ -54,7 +54,8 @@ List<String> installHooks(Repo repo) {
 
 /// Reads what git sends to a pre-push hook and names the commits that have no
 /// passing preflight report. With [allowFailing], an honest report of a failure
-/// is enough, except on the base branch: `tool/pr.sh --allow-failing` uses it.
+/// is enough, except on the base branch or when the branch may add a secret:
+/// `tool/pr.sh --allow-failing` uses it.
 List<String> checkPush(Repo repo, String input, {bool allowFailing = false}) {
   final report = repo.read(reportPath) ?? '';
   return [
@@ -69,7 +70,8 @@ List<String> checkPush(Repo repo, String input, {bool allowFailing = false}) {
               !provesCommit(report, sha) &&
               !(allowFailing &&
                   ref != 'refs/heads/${repo.config!.base}' &&
-                  _isAbout(report, sha)))
+                  _isAbout(report, sha) &&
+                  addsNoSecret(report)))
         '${sha.substring(0, 8)}: no passing preflight. Commit everything, run '
             'tool/preflight.sh, then push again.',
   ];
@@ -77,6 +79,11 @@ List<String> checkPush(Repo repo, String input, {bool allowFailing = false}) {
 
 bool provesCommit(String report, String sha) =>
     report.startsWith('# Preflight: PASSED\n') && _isAbout(report, sha);
+
+/// A secret stays in the history of the server, whatever happens to the branch.
+bool addsNoSecret(String report) =>
+    report.contains('\n| Secret scan | PASS |') ||
+    report.contains('\n$onlyOldSecrets\n');
 
 bool _isAbout(String report, String sha) =>
     report.contains('Commit: `$sha`') &&

@@ -280,6 +280,12 @@ class PullRequest {
         '(--allow-failing opens a pull request that nobody may merge.)',
       );
     }
+    if (!addsNoSecret(repo.read(reportPath) ?? '')) {
+      throw StandardsError(
+        'This branch adds a secret, or the secret scan did not run. Fix that '
+        'first: --allow-failing does not cover it.',
+      );
+    }
     final subject = title ?? repo.git(['log', '-1', '--format=%s']).trim();
     final titleProblems = checkSubject(subject);
     if (titleProblems.isNotEmpty) {

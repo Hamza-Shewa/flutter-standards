@@ -89,7 +89,7 @@ including the old ones.
 |---|---|
 | At least 80% of the changed lines that can run are covered by tests | Checked |
 | Total coverage does not fall below the baseline | Checked |
-| Nothing new in `dart_test.yaml` hides tests, such as `skip` or `exclude_tags` | Checked |
+| A change to `dart_test.yaml` adds only tag names, comments, `timeout` and `concurrency`, because other settings can hide tests | Checked |
 | No test fails, except those listed in `tool/preflight/known_failing_tests.txt`. That list can only shrink | Checked |
 | At least one test is tagged `regression` | Checked |
 | A bug fix (a `fix/` or `hotfix/` branch, or a `fix` commit) adds or changes a test tagged `regression` | Checked |
@@ -130,7 +130,7 @@ systems. The report says when they were not compared.
 | What was checked is what is committed: no skipped files, no local package overrides | Checked |
 | No secrets, signing files or env files in git (`.env.example` is allowed) | Checked |
 | No known vulnerable, retracted or discontinued packages, unless a named person accepted the risk until a date | Checked |
-| Generated code is up to date | Checked |
+| Generated code is up to date. New generated files, and env files with random numbers, are listed in the report for the reviewer | Checked |
 | The Flutter version is the one in `.flutter-version` | Checked |
 
 ## 8. Names
@@ -173,8 +173,8 @@ A new app starts with an empty shell, then one pull request for each feature.
 Put moves, renames and formatting in a pull request of their own.
 
 When a change cannot be split, such as a framework upgrade, open it with
-`tool/pr.sh --allow-failing`. It is marked "do not merge", and the owner of the
-repository decides.
+`tool/pr.sh --allow-failing`. That refuses a branch that adds a secret. The
+pull request is marked "do not merge", and the owner of the repository decides.
 
 ## 10. Commit messages
 

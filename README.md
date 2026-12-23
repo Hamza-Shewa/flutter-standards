@@ -67,7 +67,7 @@ macOS or Linux, Flutter 3.47 or newer, git, and the GitHub command line tool (`g
 
 If preflight fails for a reason that was there before, run
 `tool/pr.sh --allow-failing`. It pushes the branch and opens a pull request
-that says "do not merge" at the top.
+that says "do not merge" at the top. It refuses a branch that adds a secret.
 
 Everyone who works in the repository runs `tool/standards.sh hooks` once. It
 blocks a commit message or a push that breaks the rules, in that clone. It

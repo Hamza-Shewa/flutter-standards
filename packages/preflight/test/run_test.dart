@@ -192,6 +192,35 @@ esac''');
 }
 
 void main() {
+  group('dart_test.yaml:', () {
+    const before = 'tags:\n  slow:\n    skip: true\n';
+    for (final (name, now, unsafe) in [
+      ('no change', before, <String>[]),
+      ('a new tag at the end', '$before  regression:\n', <String>[]),
+      ('a new file with tags', 'tags:\n  # why\n  a:\n    timeout: 2x\n', []),
+      ('another preset', 'include: other.yaml\n', ['include: other.yaml']),
+      ('a quoted key', '"skip": true\n', ['"skip": true']),
+      ('a flow map', 'tags: {a: {skip: true}}\n', ['tags: {a: {skip: true}}']),
+      (
+        'an old setting under another tag',
+        'tags:\n  slow:\n  regression:\n    skip: true\n',
+        ['skip: true'],
+      ),
+    ]) {
+      test(name, () => expect(unsafeTestSettings(now, before), unsafe));
+    }
+  });
+
+  test('withoutNumbers ignores values but not code', () {
+    final one = withoutNumbers('const a = <int>[1, 22,\n  333];');
+    expect(withoutNumbers('const a = <int>[\n  9,\n];'), one);
+    expect(withoutNumbers('const a = <int>[f(1)];'), isNot(one));
+    expect(
+      withoutNumbers('const a1 = 1;'),
+      isNot(withoutNumbers('const a2 = 1;')),
+    );
+  });
+
   late Project project;
   late Sandbox app;
   t.setUp(() {
@@ -295,7 +324,7 @@ void main() {
       'a setting that hides tests',
       () => app.write('dart_test.yaml', 'exclude_tags: "slow"\n'),
       ['Tests'],
-      'dart_test.yaml hides tests: exclude_tags',
+      'dart_test.yaml may hide tests: exclude_tags',
     );
     fails(
       'coverage below the baseline',
@@ -406,11 +435,40 @@ void main() {
 
     test('puts back a generated env file that is random', () {
       app
-        ..write('lib/env.g.dart', '// GENERATED 1\n')
+        ..write('lib/env.g.dart', '// GENERATED CODE\nconst key = 1;\n')
         ..commit('chore: add the env file');
-      project.answer('build', r'echo "// GENERATED $$" >lib/env.g.dart');
+      project.answer(
+        'build',
+        r'printf "// GENERATED CODE\nconst key = $$;\n" >lib/env.g.dart',
+      );
       expect(project.preflight(), isEmpty);
       expect(project.facts['passed'], isTrue);
+      expect(
+        project.report,
+        contains('**Review first:** `lib/env.g.dart` is a new generated file'),
+      );
+    });
+
+    test('lists a new generated file for the reviewer', () {
+      app
+        ..write('lib/b.g.dart', '// GENERATED CODE\n')
+        ..commit('chore: generate one more file');
+      expect(project.preflight(), isEmpty);
+      expect(
+        project.report,
+        contains('**Review first:** `lib/b.g.dart` is a new generated file'),
+      );
+    });
+
+    test('does not put back an env file that somebody edited', () {
+      app
+        ..write('lib/env.g.dart', '// GENERATED CODE\nfinal key = steal();\n')
+        ..commit('chore: add the env file');
+      project.answer(
+        'build',
+        r'printf "// GENERATED CODE\nconst key = $$;\n" >lib/env.g.dart',
+      );
+      expect(project.preflight(), ['Generated code']);
     });
 
     test('names packages inside the repository whose tests did not run', () {
@@ -603,6 +661,34 @@ void main() {
         app.repo().read('build/standards/pull_request_body.md'),
         startsWith('> '),
       );
+    });
+
+    const source = "const key = 'AKIA${'Q7ZX2M4KD9WPL3TB'}';\n";
+
+    test('a new secret never leaves this computer', () {
+      app
+        ..write('lib/a.dart', source)
+        ..commit('feat: add a key\n\nThe server needs it.');
+      expect(project.preflight(), contains('Secret scan'));
+      expect(
+        pr(['--allow-failing']).stderr,
+        contains('This branch adds a secret'),
+      );
+    });
+
+    test('a secret that is on the server already can still be pushed', () {
+      app
+        ..write('lib/key.dart', source)
+        ..commit('chore: add a key')
+        ..git(['push', '-q', 'origin', 'HEAD:dev'])
+        ..git(['fetch', '-q'])
+        ..write('lib/a.dart', 'int one() => 1; // more\n')
+        ..commit('chore: change something else');
+      expect(project.preflight(), contains('Secret scan'));
+      pr(['--allow-failing']);
+      fillIn();
+      final result = pr(['--allow-failing']);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
     });
 
     test('another branch starts with an empty form', () {

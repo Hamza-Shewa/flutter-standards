@@ -86,6 +86,11 @@ class Preflight {
         '- **Incomplete run**: the vulnerability lookup was skipped (--skip-osv)',
       for (final (path, count) in changedExceptions(repo))
         '- **Review first:** `$path`, which lets problems through, has $count new lines',
+      if (_onlyOldSecrets) onlyOldSecrets,
+      // Nothing can tell these from code that somebody wrote or changed.
+      for (final MapEntry(key: path, value: old) in repo.changed.entries)
+        if (isGenerated(path) && (old == null || _randomFile.hasMatch(path)))
+          '- **Review first:** `$path` is ${old == null ? 'a new generated file' : 'generated, but its numbers cannot be checked'}',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
       if (!isAdopting(repo) &&
@@ -277,6 +282,8 @@ class Preflight {
     return '${repo.files.length} files';
   }
 
+  bool _onlyOldSecrets = false;
+
   Future<String> _secrets() async {
     final allowances = SecretAllowance.parse(repo.read(allowlistPath));
     final problems = [
@@ -284,12 +291,16 @@ class Preflight {
         if (a.rule == null || !a.hasReason)
           '$allowlistPath: "${a.source}" must name a rule and give a reason.',
     ];
+    var onlyOld = problems.isEmpty;
     for (final path in repo.files) {
-      problems.addAll([
+      final found = [
         for (final finding in scanForSecrets(path, repo.readRaw(path)))
           if (!allowances.any((a) => a.allows(finding))) '$finding',
-      ]);
+      ];
+      problems.addAll(found);
+      if (found.isNotEmpty && repo.changed.containsKey(path)) onlyOld = false;
     }
+    _onlyOldSecrets = problems.isNotEmpty && onlyOld;
     if (problems.isNotEmpty) _fail(problems);
     return '${allowances.length} reviewed exceptions';
   }
@@ -314,6 +325,8 @@ class Preflight {
     return version;
   }
 
+  static final _randomFile = RegExp(r'(^|/)env[^/]*\.g\.dart$');
+
   Future<void> installPackages() => _exec('flutter', ['pub', 'get']);
 
   Future<String> _packages() async {
@@ -326,8 +339,8 @@ class Preflight {
     if (!RegExp(r'^\s+build_runner:', multiLine: true).hasMatch(pubspec)) {
       return 'nothing to generate';
     }
-    // Obfuscated env files are different on every build.
-    final random = RegExp(r'(^|/)env[^/]*\.g\.dart$');
+    // Obfuscated env files have other numbers on every build.
+    final random = _randomFile;
     Map<String, String> snapshot() => {
       for (final path in {
         ...repo.git(['ls-files', '-m', '-o', '--exclude-standard']).split('\n'),
@@ -344,16 +357,19 @@ class Preflight {
       'build',
       '--delete-conflicting-outputs',
     ]);
+    final different = <String>[];
     for (final path in modified()) {
       if (random.hasMatch(path) && !modifiedBefore.contains(path)) {
+        final built = withoutNumbers(repo.read(path) ?? '');
         repo.git(['checkout', '--', path]);
+        if (built != withoutNumbers(repo.read(path)!)) different.add(path);
       }
     }
     final after = snapshot();
     final stale = {
       ...before.keys,
       ...after.keys,
-    }.where((path) => before[path] != after[path]).toList();
+    }.where((path) => before[path] != after[path]).followedBy(different);
     if (stale.isNotEmpty) {
       _fail([for (final path in stale) '$path was not up to date. Commit it.']);
     }
@@ -475,10 +491,12 @@ class Preflight {
     facts['tests'] =
         '${run.passed.length} passed, ${run.failed.length} failed '
         '(${run.failed.length - fresh.length} known), ${run.skipped.length} skipped';
-    final settings = _hidingLines(repo.atBase('dart_test.yaml'));
     final problems = [
-      for (final line in _hidingLines(repo.read('dart_test.yaml')))
-        if (!settings.remove(line)) 'dart_test.yaml hides tests: $line',
+      for (final line in unsafeTestSettings(
+        repo.read('dart_test.yaml') ?? '',
+        repo.atBase('dart_test.yaml') ?? '',
+      ))
+        'dart_test.yaml may hide tests: $line',
       for (final name in fresh) 'failed: $name',
       for (final name in added) 'added to $knownFailuresPath: $name',
     ];
@@ -501,15 +519,6 @@ class Preflight {
       if (nested.isNotEmpty) 'not run: ${nested.join(', ')}',
     ].join(', ');
   }
-
-  static final _hiding = RegExp(
-    r'^\s*(exclude_tags|include_tags|skip|paths|filename)\s*:',
-  );
-
-  static List<String> _hidingLines(String? settings) => [
-    for (final line in const LineSplitter().convert(settings ?? ''))
-      if (_hiding.hasMatch(line)) line.trim(),
-  ];
 
   /// Runs every test, plus one that loads all of `lib/`, and returns the total
   /// coverage, or null when it was not measured.
@@ -708,3 +717,31 @@ Future<String> installedFlutter(String root) async {
 /// A line break or a bar would break the table of the report.
 String tableCell(String text) =>
     text.trim().replaceAll('|', r'\|').replaceAll(RegExp(r'\s*\n\s*'), ' ');
+
+/// Written when every secret is in a file that the branch did not change, so
+/// that a push tells the server nothing new.
+const onlyOldSecrets =
+    '- **Old secrets:** this branch did not change the files that contain them';
+
+final _harmlessSetting = RegExp(
+  r'^\s*(#.*)?$|^tags:\s*$|^ +[\w-]+:\s*$|^ *(timeout|concurrency): *[\w.]+ *$',
+);
+
+/// The lines of [now], a changed `dart_test.yaml`, that are not known to be
+/// harmless. YAML has many ways to write a setting, so all others are refused.
+List<String> unsafeTestSettings(String now, String before) {
+  if (now.trim() == before.trim()) return [];
+  // A line in the middle could move an old setting to another tag.
+  final start = before.trimRight();
+  final added = now.startsWith('$start\n') ? now.substring(start.length) : now;
+  return [
+    for (final line in const LineSplitter().convert(added))
+      if (!_harmlessSetting.hasMatch(line)) line.trim(),
+  ];
+}
+
+/// [source] without the values that an obfuscated env file changes on every
+/// build, and without spaces, because long lists wrap in another place.
+String withoutNumbers(String source) => source
+    .replaceAll(RegExp(r'\s'), '')
+    .replaceAll(RegExp(r'(?<![\w.])\d+(,\d+)*,?(?![\w.])'), '0');
