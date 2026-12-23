@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_standards_ui_test/flutter_standards_ui_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -32,6 +33,55 @@ class CalledTwicePage extends Text {
 
 class OverflowPage extends Row {
   const OverflowPage() : super(children: const [SizedBox(width: 999)]);
+}
+
+class ResizedPage extends Text {
+  const ResizedPage() : super('Text');
+}
+
+class HiddenOverflowPage extends Row {
+  const HiddenOverflowPage() : super(children: const [SizedBox(width: 999)]);
+}
+
+class CutOffPage extends Center {
+  const CutOffPage()
+    : super(
+        child: const SizedBox(
+          width: 60,
+          height: 20,
+          child: Text('A sentence that does not fit'),
+        ),
+      );
+}
+
+class CutLinePage extends Center {
+  const CutLinePage()
+    : super(
+        child: const SizedBox(
+          width: 60,
+          child: Text('A sentence that does not fit', maxLines: 1),
+        ),
+      );
+}
+
+class NoGlyphsPage extends Text {
+  const NoGlyphsPage()
+    : super('مرحبا', style: const TextStyle(fontFamily: 'Roboto'));
+}
+
+class SamePicturePage extends ColoredBox {
+  const SamePicturePage() : super(color: Colors.red);
+}
+
+class AnyGoldenPage extends ColoredBox {
+  const AnyGoldenPage() : super(color: Colors.red);
+}
+
+class _AcceptsAnything extends LocalFileComparator {
+  _AcceptsAnything(super.testFile);
+
+  @override
+  Future<bool> compare(Uint8List imageBytes, Uri golden) async => true;
 }
 
 class DuplicateIdPage extends Column {
@@ -142,6 +192,38 @@ void main() {
     locales: const [Locale('ar', 'LY'), Locale('ar', 'EG')],
   );
   _test(OverflowPage, _show(const OverflowPage()));
+  _test(ResizedPage, (tester, locale) async {
+    tester.view.physicalSize = const Size(4000, 4000);
+    await _show(const ResizedPage())(tester, locale);
+  });
+  _test(HiddenOverflowPage, (tester, locale) async {
+    FlutterError.onError = (_) {};
+    await _show(const HiddenOverflowPage())(tester, locale);
+  });
+  _test(CutOffPage, _show(const CutOffPage()));
+  _test(CutLinePage, _show(const CutLinePage()));
+  _test(NoGlyphsPage, _show(const NoGlyphsPage()));
+  _test(AnyGoldenPage, (tester, locale) async {
+    final before = goldenFileComparator;
+    goldenFileComparator = _AcceptsAnything(
+      (before as LocalFileComparator).basedir.resolve('bad_screens.dart'),
+    );
+    addTearDown(() => goldenFileComparator = before);
+    await _show(const AnyGoldenPage())(tester, locale);
+  });
+  testScreen(
+    SamePicturePage,
+    states: {
+      ScreenState.loading: _show(const SamePicturePage()),
+      ScreenState.data: _show(const SamePicturePage()),
+    },
+    impossible: {
+      ScreenState.empty: 'It has no list.',
+      ScreenState.error: 'It cannot fail.',
+    },
+    locales: const [Locale('en')],
+    sizes: const [Size(320, 568)],
+  );
   _test(DuplicateIdPage, _show(DuplicateIdPage()));
   _test(BadIdPage, _show(BadIdPage()));
   _test(

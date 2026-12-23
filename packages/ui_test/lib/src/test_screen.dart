@@ -9,6 +9,7 @@ import 'package:test_api/src/backend/invoker.dart';
 
 import 'fonts.dart';
 import 'semantic_ids.dart';
+import 'text_checks.dart';
 
 /// The states every screen is tested in.
 enum ScreenState { loading, data, empty, error }
@@ -24,12 +25,14 @@ typedef PumpScreen = Future<void> Function(WidgetTester tester, Locale locale);
 /// combination this checks that:
 ///
 /// - a widget of the type [screen] is showing;
-/// - nothing overflowed and no other exception was thrown;
+/// - nothing overflowed, no text is cut off or drawn as boxes, and no other
+///   exception was thrown;
 /// - the text direction is the one of the language;
 /// - semantic identifiers are unique and well formed ([checkSemanticIds]);
 /// - the picture equals `goldens/<screen>/<state>_<language>_<size>.png` next
 ///   to the test file. Pictures are compared on macOS only, because text looks
-///   different on other systems; there, a skipped test says so.
+///   different on other systems; there, a skipped test says so;
+/// - no two states look the same.
 ///
 /// Create the pictures with `flutter test --update-goldens`, and look at them.
 ///
@@ -102,6 +105,17 @@ void testScreen(
         );
       });
     }
+    test('shows a different picture in each state', () {
+      results.add(Invoker.current!);
+      final same = _samePictures('goldens/${_snakeCase(name)}', variants.keys);
+      expect(
+        same,
+        isEmpty,
+        reason:
+            'A state that looks like another is not '
+            'tested. Show it, or explain in `impossible` why it cannot happen.',
+      );
+    });
     if (!Platform.isMacOS) {
       test('goldens', () {}, skip: 'Goldens are compared on macOS only.');
     }
@@ -111,7 +125,7 @@ void testScreen(
       final passed = results.where(
         (test) => test.liveTest.state.result.isPassing,
       );
-      if (passed.length < variants.length) return;
+      if (passed.length < variants.length + 1) return;
       record
         ..parent.createSync(recursive: true)
         ..writeAsStringSync(
@@ -137,6 +151,27 @@ void testScreen(
 
 final _tested = <String>{};
 
+/// The pairs of pictures in [folder] that are equal and differ only in state.
+List<String> _samePictures(String folder, Iterable<String> variants) {
+  final comparator = goldenFileComparator;
+  if (comparator is! LocalFileComparator) return const [];
+  final seen = <String, String>{};
+  final same = <String>[];
+  for (final variant in variants) {
+    final file = File.fromUri(
+      comparator.basedir.resolve('$folder/$variant.png'),
+    );
+    if (!file.existsSync()) continue;
+    final rest = variant.substring(variant.indexOf('_'));
+    final first = seen.putIfAbsent(
+      '$rest ${base64Encode(file.readAsBytesSync())}',
+      () => variant,
+    );
+    if (first != variant) same.add('$first and $variant');
+  }
+  return same;
+}
+
 Future<void> _checkVariant(
   WidgetTester tester,
   Type screen,
@@ -159,8 +194,22 @@ Future<void> _checkVariant(
   debugDisableShadows = false;
   // The debug banner would hide a corner of the screen.
   WidgetsApp.debugAllowBannerOverride = false;
+  final onError = FlutterError.onError;
+  var onErrorChanged = false;
   try {
-    await pump();
+    try {
+      await pump();
+    } finally {
+      // Without its own handler, the test could never report a failure.
+      onErrorChanged = FlutterError.onError != onError;
+      FlutterError.onError = onError;
+    }
+    if (tester.view.physicalSize != size * _pixelRatio) {
+      fail('The harness changed the window size. Leave it as it is.');
+    }
+    if (onErrorChanged) {
+      fail('The harness changed FlutterError.onError, which hides overflow.');
+    }
     // Not pumpAndSettle: a loading spinner never settles.
     for (var i = 0; i < 10; i++) {
       await _loadImages(tester);
@@ -181,7 +230,11 @@ Future<void> _checkVariant(
       reason: 'The text direction must be the one of "$locale".',
     );
     checkSemanticIds(tester);
+    checkTexts(tester);
     if (Platform.isMacOS) {
+      if (goldenFileComparator.runtimeType != LocalFileComparator) {
+        fail('Remove the custom goldenFileComparator: it can accept anything.');
+      }
       await expectLater(find.byType(View), matchesGoldenFile(golden));
     }
   } finally {

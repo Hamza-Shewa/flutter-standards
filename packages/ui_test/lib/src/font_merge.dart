@@ -19,6 +19,8 @@ Uint8List fillMissingGlyphs(
   if (ByteData.sublistView(font).getUint32(0) != trueType) return font;
   final base = _Font(font);
   final chars = base.readCharacters();
+  // A font of symbols, or of bitmaps such as emoji.
+  if (chars.isEmpty || !base.tables.containsKey('glyf')) return font;
   final hasAscii = Iterable<int>.generate(
     0x7f - 0x20,
     (i) => 0x20 + i,
@@ -98,6 +100,9 @@ Uint8List fillMissingGlyphs(
   });
   return _writeFont(font, tables);
 }
+
+/// The characters that [font] can draw.
+Iterable<int> charactersOf(Uint8List font) => _Font(font).readCharacters().keys;
 
 /// A TrueType font file. The format is described at
 /// https://learn.microsoft.com/typography/opentype/spec/

@@ -50,6 +50,29 @@ Uint8List withUnitsPerEm(Uint8List font, int unitsPerEm) {
   return copy;
 }
 
+/// A copy of [font] in which the table [tag] cannot be found.
+Uint8List withTableRenamed(Uint8List font, String tag, String renamed) {
+  final copy = Uint8List.fromList(font);
+  for (var at = 12; ; at += 16) {
+    if (String.fromCharCodes(copy, at, at + 4) == tag) {
+      return copy..setAll(at, renamed.codeUnits);
+    }
+  }
+}
+
+/// A copy of [font] whose character tables are marked as symbols.
+Uint8List withSymbolCharacters(Uint8List font) {
+  final copy = Uint8List.fromList(font);
+  final data = ByteData.sublistView(copy);
+  final cmap = _table(copy, 'cmap');
+  for (var i = 0; i < data.getUint16(cmap + 2); i++) {
+    data
+      ..setUint16(cmap + 4 + 8 * i, 3)
+      ..setUint16(cmap + 6 + 8 * i, 0);
+  }
+  return copy;
+}
+
 int _table(Uint8List font, String tag) {
   final data = ByteData.sublistView(font);
   for (var at = 12; ; at += 16) {

@@ -68,6 +68,22 @@ void main() {
     'OverflowPage data_en_320x568': [
       'OverflowPage threw: A RenderFlex overflowed by 679 pixels on the right',
     ],
+    'ResizedPage data_en_320x568': ['The harness changed the window size.'],
+    'HiddenOverflowPage data_en_320x568': [
+      'The harness changed FlutterError.onError',
+    ],
+    'CutOffPage data_en_320x568': [
+      '"A sentence that does not fit" is cut off.',
+    ],
+    'CutLinePage data_en_320x568': [
+      '"A sentence that does not fit" is cut off.',
+    ],
+    'NoGlyphsPage data_en_320x568': [
+      'The font "Roboto" cannot draw "مرحبا" in "مرحبا"',
+    ],
+    'SamePicturePage shows a different picture in each state': [
+      'loading_en_320x568 and data_en_320x568',
+    ],
     'DuplicateIdPage data_en_320x568': ['"a.b.c" is used more than once.'],
     'BadIdPage data_en_320x568': [
       '"Submit" must look like area.screen.element',
@@ -84,6 +100,9 @@ void main() {
       'WrongGoldenPage data_en_320x568': [
         'goldens/wrong_golden_page/data_en_320x568.png',
         'Pixel test failed, 100.00%',
+      ],
+      'AnyGoldenPage data_en_320x568': [
+        'Remove the custom goldenFileComparator',
       ],
       'OTPMissingGoldenPage data_en_320x568': [
         'Could not be compared against non-existent file',

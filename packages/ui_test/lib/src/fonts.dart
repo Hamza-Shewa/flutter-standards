@@ -8,6 +8,9 @@ import 'font_merge.dart';
 
 bool _loaded = false;
 
+/// The characters that each font loaded by [loadAppFonts] can draw.
+final appFontCharacters = <String, Set<int>>{};
+
 /// Loads every font the app declares, so text is readable in golden images.
 ///
 /// A test has no system fonts to fall back on, so a letter that the app's font
@@ -53,6 +56,7 @@ Future<void> loadAppFonts() async {
     for (final file in files) {
       loader.addFont(Future.value(ByteData.sublistView(file)));
     }
+    appFontCharacters[family] = {for (final f in files) ...charactersOf(f)};
     await loader.load();
   }
   _loaded = true;

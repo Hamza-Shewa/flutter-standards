@@ -86,6 +86,15 @@ void main() {
     );
   });
 
+  test('a font without outlines or without Unicode is not changed', () {
+    for (final (tag, renamed) in [('glyf', 'CBDT'), ('cmap', null)]) {
+      final font = renamed == null
+          ? withSymbolCharacters(roboto())
+          : withTableRenamed(withoutAscii(roboto()), tag, renamed);
+      expect(fillMissingGlyphs(font, (_) => roboto()), same(font), reason: tag);
+    }
+  });
+
   test('a font without TrueType outlines is not changed', () {
     final font = Uint8List.fromList('OTTO and the rest'.codeUnits);
     expect(
