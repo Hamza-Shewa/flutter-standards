@@ -10,6 +10,18 @@ RuleTester ruleTester(StandardRule Function() create) {
   return tester;
 }
 
+/// Stubs of packages that store or load data; each has a class `Store`.
+const storePackages = [
+  'flutter_secure_storage',
+  'hive',
+  'hive_ce',
+  'hive_ce_flutter',
+  'hive_flutter',
+  'http',
+  'shared_preferences',
+  'sqflite',
+];
+
 /// Runs one rule over small sources, with stubs in place of the real packages.
 class RuleTester extends AnalysisRuleTest {
   RuleTester(this.create);
@@ -24,6 +36,9 @@ class RuleTester extends AnalysisRuleTest {
       ..addFile('lib/widgets.dart', "export 'material.dart';");
     newPackage('bloc').addFile('lib/bloc.dart', _bloc);
     newPackage('dio').addFile('lib/dio.dart', 'class Dio {}');
+    for (final name in storePackages) {
+      newPackage(name).addFile('lib/$name.dart', 'class Store {}');
+    }
     newPackage('shop_kit')
       ..addFile('lib/data_sources/shop_api.dart', 'class ShopApi {}')
       ..addFile('lib/shop_kit.dart', _shopKit);
@@ -130,8 +145,16 @@ abstract class InlineSpan {
   const InlineSpan({this.semanticsIdentifier});
   final String? semanticsIdentifier;
 }
+class TapGestureRecognizer {
+  VoidCallback? onTap;
+}
 class TextSpan extends InlineSpan {
-  const TextSpan({this.text, this.children, super.semanticsIdentifier});
+  const TextSpan({
+    this.text,
+    this.children,
+    TapGestureRecognizer? recognizer,
+    super.semanticsIdentifier,
+  });
   final String? text;
   final List<InlineSpan>? children;
 }
@@ -179,6 +202,21 @@ class ExcludeSemantics extends StatelessWidget {
 class IgnorePointer extends StatelessWidget {
   const IgnorePointer({super.key, bool ignoring = true, Widget? child});
 }
+class AbsorbPointer extends StatelessWidget {
+  const AbsorbPointer({super.key, bool absorbing = true, Widget? child});
+}
+class Focus extends StatelessWidget {
+  const Focus({super.key, String? debugLabel, Widget? child});
+}
+class WidgetsApp extends StatefulWidget {
+  const WidgetsApp({super.key, String? title});
+}
+class MaterialApp extends StatefulWidget {
+  const MaterialApp({super.key, String? title});
+}
+class CupertinoApp extends StatefulWidget {
+  const CupertinoApp({super.key, String? title});
+}
 class Form extends StatefulWidget {
   const Form({super.key, VoidCallback? onChanged, required Widget child});
 }
@@ -187,6 +225,7 @@ class GestureDetector extends StatelessWidget {
     super.key,
     VoidCallback? onTap,
     VoidCallback? onLongPress,
+    void Function(Object details)? onHorizontalDragEnd,
     bool excludeFromSemantics = false,
     Widget? child,
   });
@@ -202,5 +241,51 @@ class TextField extends StatefulWidget {
     ValueChanged<String>? onChanged,
     bool? enabled,
   });
+}
+class TextFormField extends StatefulWidget {
+  const TextFormField({super.key, String? Function(String?)? validator});
+}
+class EditableText extends StatefulWidget {
+  const EditableText({super.key});
+}
+class CupertinoTextField extends StatefulWidget {
+  const CupertinoTextField({super.key, String? placeholder});
+}
+class RadioGroup<T> extends StatefulWidget {
+  const RadioGroup({super.key, ValueChanged<T?>? onChanged, Widget? child});
+}
+class Radio<T> extends StatefulWidget {
+  const Radio({super.key, ValueChanged<T?>? onChanged, bool? enabled});
+}
+class RadioListTile<T> extends StatefulWidget {
+  const RadioListTile({super.key, ValueChanged<T?>? onChanged});
+}
+class SelectionArea extends StatefulWidget {
+  const SelectionArea({
+    super.key,
+    ValueChanged<String?>? onSelectionChanged,
+    Widget? child,
+  });
+}
+class BackButton extends IconButton {
+  const BackButton({super.key, super.onPressed});
+}
+class CloseButton extends IconButton {
+  const CloseButton({super.key, super.onPressed});
+}
+class Dismissible extends StatefulWidget {
+  const Dismissible({super.key, Widget? child});
+}
+class DropdownMenu<T> extends StatefulWidget {
+  const DropdownMenu({super.key});
+}
+class ExpansionTile extends StatefulWidget {
+  const ExpansionTile({super.key, List<Widget> children = const []});
+}
+class PopupMenuButton<T> extends StatefulWidget {
+  const PopupMenuButton({super.key, bool enabled = true});
+}
+class TabBar extends StatefulWidget {
+  const TabBar({super.key});
 }
 ''';

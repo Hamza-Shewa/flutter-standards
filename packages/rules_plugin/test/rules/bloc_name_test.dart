@@ -55,4 +55,16 @@ class Bloc {}
 class City extends Bloc {}
 ''');
   });
+
+  test('reports a name that has the word in another place', () async {
+    await tester.check('''
+import 'package:bloc/bloc.dart';
+class [!CartBlocBase!] extends Bloc<int, int> {
+  CartBlocBase() : super(0);
+}
+class [!CubitOfCart!] extends Cubit<int> {
+  CubitOfCart() : super(0);
+}
+''');
+  });
 }

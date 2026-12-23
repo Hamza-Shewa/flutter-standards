@@ -25,7 +25,9 @@ class MoneyAsDouble extends StandardRule {
       ..addVariableDeclaration(this, visitor)
       ..addRegularFormalParameter(this, visitor)
       ..addMethodDeclaration(this, visitor)
-      ..addFunctionDeclaration(this, visitor);
+      ..addFunctionDeclaration(this, visitor)
+      ..addRecordTypeAnnotationNamedField(this, visitor)
+      ..addRecordTypeAnnotationPositionalField(this, visitor);
   }
 }
 
@@ -40,15 +42,16 @@ const _moneyWithTotal = {
   'cash', 'charges', 'credit', 'debit', 'debt', 'due', 'paid', 'payable', //
 };
 
-/// Words that make the name a size, an effect or a rate, such as `blurAmount`,
-/// `priceFontSize` or `feePercentage`.
+/// Words that make the name a size, an effect, a rate or another unit, such as
+/// `blurAmount`, `priceFontSize`, `feePercentage` or `amountInLiters`.
 const _notMoney = {
-  'alpha', 'angle', 'animation', 'blur', 'dx', 'dy', 'drag', 'elevation', //
-  'extent', 'factor', 'flex', 'font', 'fraction', 'gap', 'height', 'inset',
-  'margin', 'offset', 'opacity', 'padding', 'percent', 'percentage',
-  'position', 'progress', 'radius', 'rate', 'ratio', 'rotation', 'scale',
-  'scroll', 'shadow', 'shake', 'shift', 'sigma', 'size', 'slide', 'spacing',
-  'stroke', 'swipe', 'thickness', 'tilt', 'weight', 'white', 'width', 'zoom',
+  'alpha', 'angle', 'animation', 'blur', 'bottom', 'column', 'dx', 'dy', //
+  'drag', 'elevation', 'extent', 'factor', 'flex', 'font', 'fraction', 'gap',
+  'height', 'inset', 'kg', 'liters', 'litres', 'margin', 'offset', 'opacity',
+  'padding', 'percent', 'percentage', 'position', 'progress', 'radius', 'rate',
+  'ratio', 'rotation', 'scale', 'scroll', 'shadow', 'shake', 'shift', 'sigma',
+  'size', 'slide', 'spacing', 'stroke', 'swipe', 'thickness', 'tilt', 'top',
+  'turns', 'weight', 'white', 'width', 'zoom',
 };
 
 bool _isMoneyName(String name) {
@@ -58,12 +61,18 @@ bool _isMoneyName(String name) {
       words.contains('total') && words.any(_moneyWithTotal.contains);
 }
 
+/// Whether [type] is a double, or gives doubles, as `Future<double>`,
+/// `List<double>` and `Map<String, double>` do.
 bool _isDouble(DartType? type) {
   if (type is InterfaceType &&
       (type.isDartAsyncFuture ||
           type.isDartAsyncFutureOr ||
-          type.isDartAsyncStream)) {
-    return _isDouble(type.typeArguments.single);
+          type.isDartAsyncStream ||
+          type.isDartCoreIterable ||
+          type.isDartCoreList ||
+          type.isDartCoreMap ||
+          type.isDartCoreSet)) {
+    return _isDouble(type.typeArguments.last);
   }
   return type?.isDartCoreDouble ?? false;
 }
@@ -89,6 +98,16 @@ class _Visitor extends SimpleAstVisitor<void> {
   @override
   void visitFunctionDeclaration(FunctionDeclaration node) =>
       _check(node.name, node.declaredFragment?.element.returnType);
+
+  @override
+  void visitRecordTypeAnnotationNamedField(
+    RecordTypeAnnotationNamedField node,
+  ) => _check(node.name, node.type.type);
+
+  @override
+  void visitRecordTypeAnnotationPositionalField(
+    RecordTypeAnnotationPositionalField node,
+  ) => _check(node.name, node.type.type);
 
   void _check(Token? name, DartType? type) {
     if (name != null && _isDouble(type) && _isMoneyName(name.lexeme)) {

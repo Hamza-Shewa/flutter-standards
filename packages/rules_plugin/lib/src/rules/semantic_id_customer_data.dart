@@ -25,9 +25,10 @@ class SemanticIdCustomerData extends StandardRule {
 }
 
 const _customerData = {
-  'acc no', 'acc number', 'account no', 'account number', 'card no', //
-  'card number', 'customer name', 'email', 'iban', 'mobile', 'msisdn',
-  'national id', 'national number', 'pan', 'passport number', 'phone',
+  'acc no', 'acc number', 'account no', 'account number', 'balance', //
+  'beneficiary name', 'card no', 'card number', 'customer name', 'email',
+  'full name', 'iban', 'mobile', 'msisdn', 'national id', 'national number',
+  'pan', 'passport number', 'phone',
 };
 
 /// Last words that make the value harmless, such as `phoneIndex`.
@@ -42,12 +43,24 @@ class _Visitor extends SimpleAstVisitor<void> {
 
   @override
   void visitNamedArgument(NamedArgument node) {
-    if (!isSemanticId(node)) return;
-    for (final outcome in outcomesOf(node.argumentExpression)) {
+    if (isSemanticId(node)) _checkId(node.argumentExpression);
+  }
+
+  /// Checks an id, or a value that a helper such as `Ids.row(phone)` puts in
+  /// one. The [parameter] that receives such a value also says what it holds.
+  void _checkId(Expression id, {String? parameter}) {
+    for (final outcome in outcomesOf(id)) {
       if (outcome is StringLiteral) {
         _checkLiteral(outcome);
-      } else {
-        _check(outcome);
+        continue;
+      }
+      _check(outcome, parameter: parameter);
+      if (outcome is! MethodInvocation) continue;
+      for (final argument in outcome.argumentList.arguments) {
+        _checkId(
+          argument.argumentExpression,
+          parameter: argument.correspondingParameter?.name,
+        );
       }
     }
   }
@@ -62,15 +75,18 @@ class _Visitor extends SimpleAstVisitor<void> {
     }
   }
 
-  void _check(Expression value) {
+  void _check(Expression value, {String? parameter}) {
+    // A constant such as `Ids.phone` is the same for every customer.
+    if (constantTextOf(value) != null) return;
     // A flag or an enum, such as `isMobile`, says nothing about the customer.
     final type = value.staticType;
-    if (type is! InterfaceType ||
+    if (type is! InterfaceType && type is! DynamicType ||
+        type == null ||
         type.isDartCoreBool ||
         type.element is EnumElement) {
       return;
     }
-    final names = _namesOf(value);
+    final names = [?parameter, ..._namesOf(value)];
     if (names.any(_isCustomerData)) rule.report(value, [value.toSource()]);
   }
 }

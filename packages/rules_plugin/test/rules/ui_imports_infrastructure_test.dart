@@ -87,4 +87,56 @@ final client = [!HttpClient!]();
 $_page
 ''', message: "'HttpClient'");
   });
+
+  for (final name in storePackages) {
+    test('knows the package $name', () async {
+      await tester.check('''
+import [!'package:$name/$name.dart'!];
+final store = Store();
+''', path: 'lib/widgets/store.dart');
+    });
+  }
+
+  for (final folder in ['infrastructure', 'data_sources', 'datasources']) {
+    test('knows the infrastructure folder $folder', () async {
+      tester.newFile(
+        '${tester.testPackageLibPath}/$folder/store.dart',
+        'class Store {}',
+      );
+      await tester.check('''
+import [!'../$folder/store.dart'!];
+final store = Store();
+''', path: 'lib/widgets/store.dart');
+    });
+  }
+
+  for (final folder in ['pages', 'screens', 'widgets']) {
+    test('knows the UI folder $folder', () async {
+      await tester.check('''
+import [!'package:dio/dio.dart'!];
+final dio = Dio();
+''', path: 'lib/cart/$folder/helpers.dart');
+    });
+  }
+
+  test('accepts the library that starts the app', () async {
+    await tester.check('''
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+final dio = Dio();
+void main() {}
+$_page
+''');
+  });
+
+  test('reports a page that has a method named main', () async {
+    await tester.check('''
+import [!'package:dio/dio.dart'!];
+import 'package:flutter/material.dart';
+final dio = Dio();
+class Page extends StatelessWidget {
+  void main() {}
+}
+''');
+  });
 }

@@ -19,15 +19,19 @@ class HardcodedText extends StandardRule {
   );
 
   @override
-  void registerVisitor(RuleVisitorRegistry registry, RuleContext context) =>
-      registry.addArgumentList(this, _Visitor(this));
+  void registerVisitor(RuleVisitorRegistry registry, RuleContext context) {
+    final visitor = _Visitor(this);
+    registry
+      ..addArgumentList(this, visitor)
+      ..addFormalParameterDefaultClause(this, visitor);
+  }
 }
 
 /// A `String` parameter whose name ends in one of these words shows text, for
 /// example `title`, `labelText` or `emptyMessage`.
 const _textWords = {
-  'description', 'hint', 'label', 'message', 'subtitle', 'text', 'title', //
-  'tooltip',
+  'body', 'caption', 'content', 'description', 'heading', 'hint', 'label', //
+  'message', 'placeholder', 'subtitle', 'text', 'title', 'tooltip',
 };
 
 /// Classes that show text and are not widgets.
@@ -37,14 +41,29 @@ const _textHolders = {
   'InputDecoration',
 };
 
+/// Their `title` names the app in the task switcher and is not on a screen.
+const _apps = {'CupertinoApp', 'MaterialApp', 'WidgetsApp'};
+
 final _letter = RegExp(r'\p{L}', unicode: true);
 
 /// Translation keys, asset paths, routes, links and email addresses: no spaces,
 /// and joined by dots, slashes or underscores.
 final _technical = RegExp(r'^(?=.*[./_:])[a-z/][\w./:@-]*[\w/]$');
 
-/// The placeholder of a number, such as `05XX XXX`, reads the same everywhere.
-final _mask = RegExp('[xX]{2,}');
+/// The format of a number or a date, such as `05XX XXX` or `DD/MM/YYYY`, reads
+/// the same everywhere.
+final _mask = RegExp(r'[xX]{2,}|\b([dD]{2}|[mM]{2}|[yY]{2,4})\b');
+
+/// Stands for a value, such as an interpolation or a mask.
+const _value = '#';
+
+/// One Latin letter next to a value, such as `x3` or `v1.2`, is a sign and not
+/// a word. Other scripts have words of one letter.
+final _sign = RegExp(
+  '^(?=.*[0-9$_value])\\P{L}*[a-zA-Z]\\P{L}*\$',
+  unicode: true,
+  dotAll: true,
+);
 
 class _Visitor extends SimpleAstVisitor<void> {
   _Visitor(this.rule);
@@ -54,33 +73,92 @@ class _Visitor extends SimpleAstVisitor<void> {
   @override
   void visitArgumentList(ArgumentList node) {
     for (final argument in node.arguments) {
-      if (!_showsText(argument)) continue;
-      for (final outcome in outcomesOf(argument.argumentExpression)) {
-        if (outcome is! StringLiteral) continue;
-        final text = textOf(outcome, (_) => '').replaceAll(_mask, '');
-        if (_letter.hasMatch(text) && !_technical.hasMatch(text)) {
-          rule.report(outcome);
-        }
+      final parameter = argument.correspondingParameter;
+      if (parameter == null) continue;
+      final value = argument.argumentExpression;
+      if (_showsText(parameter)) {
+        outcomesOf(value).forEach(_check);
+      } else if (parameter.name == 'validator' &&
+          value is FunctionExpression &&
+          isWidget(receivingClass(argument))) {
+        final results = _ResultFinder();
+        value.body.accept(results);
+        results.found.expand(outcomesOf).forEach(_check);
       }
     }
   }
 
-  bool _showsText(Argument argument) {
-    final parameter = argument.correspondingParameter;
-    if (parameter == null || !parameter.type.isDartCoreString) return false;
-    final receiver = receivingClass(argument);
-    return receiver != null &&
-        _isTextName(parameter) &&
-        (isWidget(receiver) ||
-            _textHolders.any(
-              (name) => inheritsFrom(receiver, name, 'flutter'),
-            ));
+  @override
+  void visitFormalParameterDefaultClause(FormalParameterDefaultClause node) {
+    if (node.parent case FormalParameter(:final declaredFragment?)
+        when _showsText(declaredFragment.element)) {
+      outcomesOf(node.value).forEach(_check);
+    }
   }
 
-  bool _isTextName(FormalParameterElement parameter) {
-    final words = wordsOf(parameter.name ?? '');
-    return words.isNotEmpty && _textWords.contains(words.last) ||
-        // The first parameter of Text and of widgets that wrap it.
-        parameter.isPositional && parameter.name == 'data';
+  void _check(Expression value) {
+    final text =
+        (value is StringLiteral
+                ? textOf(value, (_) => _value)
+                : constantTextOf(value))
+            ?.replaceAll(_mask, _value);
+    if (text != null &&
+        _letter.hasMatch(text) &&
+        !_sign.hasMatch(text) &&
+        !_technical.hasMatch(text.replaceAll(_value, ''))) {
+      rule.report(value);
+    }
   }
+}
+
+/// Whether [parameter] belongs to a widget, or to code that uses a
+/// `BuildContext`, and its name says that it shows text.
+bool _showsText(FormalParameterElement parameter) {
+  final receiver = parameter.enclosingElement;
+  if (!parameter.type.isDartCoreString || receiver is! ExecutableElement) {
+    return false;
+  }
+  final name = parameter.name ?? '';
+  final type = receiver is ConstructorElement
+      ? receiver.enclosingElement
+      : null;
+  final isUi =
+      isWidget(type) ||
+      _textHolders.any((name) => inheritsFrom(type, name, 'flutter'));
+  // The first parameter of Text and of widgets that wrap it.
+  if (name == 'data') return isUi && parameter.isPositional;
+  if (name == 'debugLabel' ||
+      name == 'title' &&
+          _apps.any((name) => inheritsFrom(type, name, 'flutter'))) {
+    return false;
+  }
+  return _textWords.contains(wordsOf(name).lastOrNull) &&
+      (isUi || _usesContext(receiver));
+}
+
+/// Whether [function] can show something. One that returns a string, such as
+/// `translate(context, text)`, only looks it up.
+bool _usesContext(ExecutableElement function) =>
+    !function.returnType.isDartCoreString &&
+    (function.formalParameters.any((p) => isBuildContext(p.type)) ||
+        switch (function.enclosingElement) {
+          ExtensionElement(:final extendedType) => isBuildContext(extendedType),
+          _ => false,
+        });
+
+/// Finds what a function returns, without the functions inside it.
+class _ResultFinder extends RecursiveAstVisitor<void> {
+  final found = <Expression>[];
+
+  @override
+  void visitExpressionFunctionBody(ExpressionFunctionBody node) =>
+      found.add(node.expression);
+
+  @override
+  void visitReturnStatement(ReturnStatement node) {
+    if (node.expression case final result?) found.add(result);
+  }
+
+  @override
+  void visitFunctionExpression(FunctionExpression node) {}
 }

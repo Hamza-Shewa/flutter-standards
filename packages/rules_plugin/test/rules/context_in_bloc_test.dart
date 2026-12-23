@@ -73,4 +73,78 @@ class CartCubit extends Cubit<int> {
 }
 ''');
   });
+
+  test('reports an extension on a bloc or a cubit', () async {
+    await tester.check('''
+$_imports
+class CartBloc extends Bloc<int, int> {
+  CartBloc() : super(0);
+}
+extension CartNavigation on CartBloc {
+  void open([!BuildContext!] context) {}
+}
+extension on Cubit<int> {
+  void open([!BuildContext!] context) {
+    void close([!BuildContext!] other) {}
+    close(context);
+  }
+}
+''');
+  });
+
+  test('names the bloc that the extension is on', () async {
+    await tester.check('''
+$_imports
+extension on Cubit<int> {
+  void open([!BuildContext!] context) {}
+}
+''', message: "'Cubit'");
+  });
+
+  test('reports a mixin on a bloc or a cubit', () async {
+    await tester.check('''
+$_imports
+mixin Navigation on Cubit<int> {
+  void open([!BuildContext!] context) {}
+}
+mixin Closing<S> on BlocBase<S> {
+  void close([!BuildContext!] context) {}
+}
+''');
+  });
+
+  test(
+    'reports a field or getter once, not each use in an extension',
+    () async {
+      await tester.check('''
+$_imports
+class CartCubit extends Cubit<int> {
+  CartCubit(this.context) : super(0);
+  final [!BuildContext!] context;
+}
+extension on CartCubit {
+  [!BuildContext!] get other => context;
+  void open() => print([context, other]);
+}
+''');
+    },
+  );
+
+  test('accepts other extensions and mixins', () async {
+    await tester.check('''
+import 'package:flutter/material.dart';
+extension on BuildContext {
+  void open(BuildContext other) {}
+}
+extension on Widget {
+  void open(BuildContext context) {}
+}
+mixin Navigation {
+  void open(BuildContext context) {}
+}
+mixin PageNavigation on StatelessWidget {
+  void open(BuildContext context) {}
+}
+''');
+  });
 }

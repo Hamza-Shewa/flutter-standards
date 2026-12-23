@@ -44,11 +44,17 @@ const _infrastructurePackages = {
 };
 
 bool _isUi(RuleContext context) {
+  final declarations = context.allUnits.expand((u) => u.unit.declarations);
+  // The library that starts the app is the place that connects the parts.
+  if (declarations.any(
+    (d) => d is FunctionDeclaration && d.name.lexeme == 'main',
+  )) {
+    return false;
+  }
   final classes = [
-    for (final unit in context.allUnits)
-      for (final declaration in unit.unit.declarations)
-        if (declaration is ClassDeclaration)
-          ?declaration.declaredFragment?.element,
+    for (final declaration in declarations)
+      if (declaration is ClassDeclaration)
+        ?declaration.declaredFragment?.element,
   ];
   if (classes.any((c) => isWidget(c) || inheritsFrom(c, 'State', 'flutter'))) {
     return true;

@@ -47,12 +47,20 @@ class _Visitor extends SimpleAstVisitor<void> {
   }
 
   void _check(AstNode node, {Element? from}) {
-    final bloc = node
-        .thisOrAncestorOfType<ClassDeclaration>()
-        ?.declaredFragment
-        ?.element;
-    // The bloc's own context field is reported where it is declared.
-    if (bloc != from && inheritsFrom(bloc, 'BlocBase', 'bloc')) {
+    final Element? owner = switch (node.thisOrAncestorMatching(
+      (n) => n.parent is CompilationUnit,
+    )) {
+      ClassDeclaration(:final declaredFragment?) => declaredFragment.element,
+      MixinDeclaration(:final declaredFragment?) => declaredFragment.element,
+      ExtensionDeclaration(:final declaredFragment?) =>
+        declaredFragment.element,
+      _ => null,
+    };
+    final bloc = owner is ExtensionElement ? owner.extendedType.element : owner;
+    // Their own context field or getter is reported where it is declared.
+    if (from != owner &&
+        from != bloc &&
+        inheritsFrom(bloc, 'BlocBase', 'bloc')) {
       rule.report(node, [bloc!.name ?? '']);
     }
   }

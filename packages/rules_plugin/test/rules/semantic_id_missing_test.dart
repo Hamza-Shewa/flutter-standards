@@ -221,4 +221,236 @@ class CodeField extends StatelessWidget {
 final a = [!CodeField!](controller: TextEditingController());
 ''');
   });
+
+  for (final name in [
+    'onChanged',
+    'onDateChanged',
+    'onDismissed',
+    'onDoubleTap',
+    'onExpansionChanged',
+    'onFieldSubmitted',
+    'onHorizontalDragEnd',
+    'onLongPress',
+    'onPressed',
+    'onSelected',
+    'onSelectionChanged',
+    'onSubmitted',
+    'onTap',
+    'onTapDown',
+    'onTapUp',
+    'onVerticalDragEnd',
+  ]) {
+    test('knows that $name reacts to the user', () async {
+      await tester.check('''
+$_import
+class Box extends StatelessWidget {
+  const Box({super.key, VoidCallback? $name, String? semanticId});
+}
+void go() {}
+const a = [!Box!]($name: go);
+const b = Box($name: null);
+''');
+    });
+  }
+
+  for (final name in [
+    'BackButton',
+    'CloseButton',
+    'CupertinoTextField',
+    'Dismissible',
+    'DropdownMenu',
+    'EditableText',
+    'ExpansionTile',
+    'PopupMenuButton',
+    'Radio',
+    'RadioListTile',
+    'TabBar',
+    'TextField',
+    'TextFormField',
+  ]) {
+    test('reports $name without a callback', () async {
+      await tester.check('''
+$_import
+const a = [!$name!]();
+const b = Semantics(identifier: 'cart.page.item', child: $name());
+''');
+    });
+  }
+
+  for (final (name, argument) in [
+    ('AbsorbPointer', 'absorbing'),
+    ('ExcludeSemantics', 'excluding'),
+    ('IgnorePointer', 'ignoring'),
+  ]) {
+    test('knows that $name hides a control', () async {
+      await tester.check('''
+$_import
+void go() {}
+const a = $name(child: IconButton(onPressed: go));
+const b = $name($argument: true, child: IconButton(onPressed: go));
+const c = $name($argument: false, child: [!IconButton!](onPressed: go));
+''');
+    });
+  }
+
+  test('reports the options of a RadioGroup, not the group', () async {
+    await tester.check('''
+$_import
+void go(int? value) {}
+const a = RadioGroup<int>(onChanged: go, child: [!Radio<int>!]());
+const b = Radio<int>(onChanged: null);
+const c = Radio<int>(enabled: false);
+''');
+  });
+
+  test('accepts an area where text can be selected', () async {
+    await tester.check('''
+$_import
+void go(String? text) {}
+const a = SelectionArea(onSelectionChanged: go, child: Text(''));
+''');
+  });
+
+  test('reports a link in a text', () async {
+    await tester.check('''
+$_import
+void go() {}
+final a = Text.rich([!TextSpan!](recognizer: TapGestureRecognizer()..onTap = go));
+final b = Text.rich(
+  TextSpan(
+    recognizer: TapGestureRecognizer()..onTap = go,
+    semanticsIdentifier: 'cart.page.terms',
+  ),
+);
+final c = Semantics(
+  identifier: 'cart.page.terms',
+  child: Text.rich(TextSpan(recognizer: TapGestureRecognizer()..onTap = go)),
+);
+const d = Text.rich(TextSpan(text: '', recognizer: null));
+''');
+  });
+
+  test('accepts unfocus as the callback itself', () async {
+    await tester.check('''
+$_import
+void go() {}
+Widget a(BuildContext context) =>
+    GestureDetector(onTap: FocusScope.of(context).unfocus);
+Widget b(BuildContext context, bool open) => [!GestureDetector!](
+  onTap: open ? go : FocusScope.of(context).unfocus,
+);
+''');
+  });
+
+  test('accepts a helper that is used twice below one id', () async {
+    await tester.check('''
+$_import
+void go() {}
+class Page extends StatelessWidget {
+  Widget build(BuildContext context) => Semantics(
+    identifier: 'cart.page.pay',
+    child: _row(),
+  );
+  Widget _row() => Column(children: [_button(), _button()]);
+  Widget _button() => IconButton(onPressed: go);
+}
+''');
+  });
+
+  test('follows a local function to where it is used', () async {
+    await tester.check('''
+$_import
+void go() {}
+Widget a() {
+  Widget button() => IconButton(onPressed: go);
+  return Semantics(identifier: 'cart.page.pay', child: button());
+}
+Widget b() {
+  Widget button() => [!IconButton!](onPressed: go);
+  return Column(
+    children: [
+      Semantics(identifier: 'cart.page.pay', child: button()),
+      button(),
+    ],
+  );
+}
+''');
+  });
+
+  test('follows a variable or field that is set later', () async {
+    await tester.check('''
+$_import
+void go() {}
+Widget a(bool paid) {
+  Widget button;
+  if (paid) {
+    button = IconButton(onPressed: go);
+  } else {
+    button = GestureDetector(onTap: go);
+  }
+  return Semantics(identifier: 'cart.page.pay', child: button);
+}
+Widget b() {
+  Widget? button;
+  void fill() {
+    button = IconButton(onPressed: go);
+  }
+  fill();
+  return Semantics(identifier: 'cart.page.pay', child: button);
+}
+Widget c() {
+  Widget button;
+  button = [!IconButton!](onPressed: go);
+  return button;
+}
+class PageState extends State<StatefulWidget> {
+  Widget? _button;
+  final _other = IconButton(onPressed: go);
+  void initState() {
+    _button = IconButton(onPressed: go);
+  }
+  Widget build(BuildContext context) => Column(
+    children: [
+      Semantics(identifier: 'cart.page.pay', child: _button),
+      Semantics(identifier: 'cart.page.other', child: _other),
+    ],
+  );
+}
+''');
+  });
+
+  test('accepts a wrapper that gives its child an id', () async {
+    await tester.check('''
+$_import
+void go() {}
+class TestId extends StatelessWidget {
+  const TestId({super.key, String? semanticId, Widget? child, Widget? trailing});
+}
+const a = TestId(
+  semanticId: 'cart.page.pay',
+  child: Column(children: [IconButton(onPressed: go)]),
+);
+const b = TestId(child: [!IconButton!](onPressed: go));
+const c = TestId(
+  semanticId: 'cart.page.row',
+  trailing: [!IconButton!](onPressed: go),
+);
+''');
+  });
+
+  test('accepts an extension call that gives an id', () async {
+    await tester.check('''
+$_import
+void go() {}
+extension on Widget {
+  Widget withId(String? semanticId) => this;
+  Widget named({String? identifier}) => this;
+  Widget padded(String size) => this;
+}
+final a = IconButton(onPressed: go).withId('cart.page.pay');
+final b = IconButton(onPressed: go).named(identifier: 'cart.page.pay');
+final c = [!IconButton!](onPressed: go).padded('small');
+final d = [!IconButton!](onPressed: go).withId(null);
+''');
+  });
 }

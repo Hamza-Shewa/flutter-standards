@@ -46,15 +46,18 @@ class _Visitor extends SimpleAstVisitor<void> {
     for (final outcome in outcomesOf(node.argumentExpression)) {
       // shortcut: a joined id ('a.' + b) is skipped, because each side is only
       // half an id. Join the sides here if that style ever becomes common.
-      if (outcome is! StringLiteral || outcome.parent is BinaryExpression) {
-        continue;
-      }
+      if (outcome.parent is BinaryExpression) continue;
       // An int cannot bring its own dots, so 'button$index' still needs one.
-      final id = textOf(
-        outcome,
-        (e) => e.expression.staticType?.isDartCoreInt ?? false ? '0' : _any,
-      );
-      if (!_isValid(id)) rule.report(outcome, [outcome.toSource()]);
+      final id = outcome is StringLiteral
+          ? textOf(
+              outcome,
+              (e) =>
+                  e.expression.staticType?.isDartCoreInt ?? false ? '0' : _any,
+            )
+          : constantTextOf(outcome);
+      if (id != null && !_isValid(id)) {
+        rule.report(outcome, [outcome.toSource()]);
+      }
     }
   }
 }

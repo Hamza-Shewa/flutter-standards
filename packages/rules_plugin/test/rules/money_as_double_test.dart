@@ -56,4 +56,38 @@ double coffee = 0;
 double paramount = 0;
 ''');
   });
+
+  test('reports collections, streams and records of doubles', () async {
+    await tester.check('''
+import 'dart:async';
+List<double> [!prices!] = [];
+Set<double> [!fees!] = {};
+Iterable<double> [!costs!] = [];
+Map<String, double> [!balanceByDay!] = {};
+Future<List<double>> [!fetchPrices!]() async => [];
+FutureOr<double> [!fetchPrice!]() => 0;
+Stream<double> [!balances!](Stream<double> source) => source;
+({double [!amount!], int count}) order() => throw '';
+(double [!price!], int) item() => throw '';
+''');
+  });
+
+  test('accepts collections whose values are not doubles', () async {
+    await tester.check('''
+Map<double, String> priceLabels = {};
+List<int> prices = [];
+({int amount, double width}) order() => throw '';
+''');
+  });
+
+  for (final name in [
+    'amountColumn',
+    'priceTop',
+    'priceBottom',
+    'balanceTurns',
+    'amountInLiters',
+    'amountInKg',
+  ]) {
+    test('accepts $name', () => tester.check('double $name = 0;'));
+  }
 }

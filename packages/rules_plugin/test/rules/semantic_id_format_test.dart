@@ -90,4 +90,20 @@ class Product {
 const a = Product(identifier: 'Blue Shirt');
 ''');
   });
+
+  test('checks an id that is kept in a constant', () async {
+    await tester.check('''
+$_import
+const total = 'Total';
+class Ids {
+  static const pay = 'CartPay.l92';
+  static const add = 'cart.page.add';
+  static const page = 'cart.page';
+}
+const a = Semantics(identifier: [!Ids.pay!]);
+const b = Semantics(identifier: [!total!]);
+const c = Semantics(identifier: Ids.add);
+const d = Semantics(identifier: Ids.page + '.pay');
+''');
+  });
 }
