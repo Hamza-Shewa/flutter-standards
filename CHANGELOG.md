@@ -12,7 +12,9 @@ Closes four gaps in the checks. To move to it: `tool/standards.sh update`.
   and `concurrency`.
 - An env file with random numbers must match the generated one in all else.
 - A file with a generated name needs the header of a generator, in every
-  folder. New ones are listed in the report.
+  folder.
+- The report lists every changed generated file that is new or that the
+  generator did not write again in this run.
 
 ## v1.0.0
 

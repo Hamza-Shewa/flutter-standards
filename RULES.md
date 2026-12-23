@@ -130,7 +130,7 @@ systems. The report says when they were not compared.
 | What was checked is what is committed: no skipped files, no local package overrides | Checked |
 | No secrets, signing files or env files in git, also not in an earlier commit of the branch (`.env.example` is allowed) | Checked |
 | No known vulnerable, retracted or discontinued packages, unless a named person accepted the risk until a date | Checked |
-| Generated code is up to date. New generated files, and env files with random numbers, are listed in the report for the reviewer | Checked |
+| Generated code is up to date. Preflight deletes the changed ones and lets the generator write them again. What it cannot check that way is listed in the report for the reviewer | Checked |
 | The Flutter version is the one in `.flutter-version` | Checked |
 
 ## 8. Names

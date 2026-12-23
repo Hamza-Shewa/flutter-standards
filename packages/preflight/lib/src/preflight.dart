@@ -92,7 +92,7 @@ class Preflight {
         if (isGenerated(path))
           if (old != path)
             '- **Review first:** `$path` is a new generated file'
-          else if (_randomFile.hasMatch(path) || !_usesBuildRunner)
+          else if (_randomFile.hasMatch(path) || !_rebuilt.contains(path))
             '- **Review first:** `$path` is generated, but this run could not check all of it',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
@@ -354,6 +354,9 @@ class Preflight {
     return 'installed';
   }
 
+  /// Changed generated files that build_runner wrote again in this run.
+  final _rebuilt = <String>{};
+
   Future<String> _generatedCode() async {
     if (!_usesBuildRunner) return 'nothing to generate';
     // Obfuscated env files have other numbers on every build.
@@ -368,12 +371,32 @@ class Preflight {
     List<String> modified() => repo.git(['ls-files', '-m']).split('\n');
     final before = snapshot();
     final modifiedBefore = modified();
-    await _exec('dart', [
-      'run',
-      'build_runner',
-      'build',
-      '--delete-conflicting-outputs',
-    ]);
+    // Without them, only a real generator can bring them back.
+    final removed = {
+      for (final path in repo.changed.keys)
+        if (isGenerated(path)) path: repo.file(path).readAsBytesSync(),
+    };
+    for (final path in removed.keys) {
+      repo.file(path).deleteSync();
+    }
+    try {
+      await _exec('dart', [
+        'run',
+        'build_runner',
+        'build',
+        '--delete-conflicting-outputs',
+      ]);
+    } finally {
+      for (final MapEntry(key: path, value: bytes) in removed.entries) {
+        if (repo.file(path).existsSync()) {
+          _rebuilt.add(path);
+        } else {
+          repo.file(path)
+            ..parent.createSync(recursive: true)
+            ..writeAsBytesSync(bytes);
+        }
+      }
+    }
     final different = <String>[];
     for (final path in modified()) {
       if (random.hasMatch(path) && !modifiedBefore.contains(path)) {

@@ -108,12 +108,12 @@ class Repo {
   /// Any file as text, whatever its encoding. Only ASCII comes out right.
   String readRaw(String path) => latin1.decode(file(path).readAsBytesSync());
 
-  String git(List<String> args) {
+  String git(List<String> args, {Encoding encoding = utf8}) {
     final result = Process.runSync(
       'git',
       args,
       workingDirectory: root,
-      stdoutEncoding: utf8,
+      stdoutEncoding: encoding,
       stderrEncoding: utf8,
     );
     if (result.exitCode != 0) {
@@ -126,25 +126,39 @@ class Repo {
 
   /// Every version of a file in the commits of this branch, as (path, text).
   /// A push sends all of them, also those that a later commit deleted.
-  List<(String, String)> sentVersions() => [
+  List<(String, String)> sentVersions() {
+    final versions = <(String, String)>{};
+    // Each commit by itself: a file that only moved has a new path.
+    final parts = git([
+      'log', '-z', '--raw', '--no-abbrev', '--no-renames', '--format=', //
+      'HEAD', '--not', baseRef,
+    ]).split('\u0000').where((part) => part.isNotEmpty).toList();
+    for (var i = 0; i + 1 < parts.length; i += 2) {
+      final [_, mode, _, blob, status] = parts[i].trim().split(' ');
+      // 160000 is a submodule, which has no text here.
+      if (status != 'D' && mode != '160000') versions.add((parts[i + 1], blob));
+    }
+    // The log skips merges, and a merge can add lines too.
     for (final line in const LineSplitter().convert(
       git([
         'rev-list', '--objects', '--filter=object:type=blob', 'HEAD', //
         '--not', baseRef,
       ]),
-    ))
-      if (line.indexOf(' ') case final space when space > 0)
+    )) {
+      final space = line.indexOf(' ');
+      if (space > 0) {
+        versions.add((line.substring(space + 1), line.substring(0, space)));
+      }
+    }
+    final texts = <String, String>{};
+    return [
+      for (final (path, blob) in versions)
         (
-          line.substring(space + 1),
-          Process.runSync(
-                'git',
-                ['cat-file', 'blob', line.substring(0, space)],
-                workingDirectory: root,
-                stdoutEncoding: latin1,
-              ).stdout
-              as String,
+          path,
+          texts[blob] ??= git(['cat-file', 'blob', blob], encoding: latin1),
         ),
-  ];
+    ];
+  }
 
   String? tryGit(List<String> args) {
     try {

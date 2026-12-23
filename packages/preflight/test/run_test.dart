@@ -479,6 +479,27 @@ void main() {
       expect(project.report, contains('`lib/c.g.dart` is generated, but'));
     });
 
+    test('lists a changed generated file that no generator wrote', () {
+      const edited = '// GENERATED CODE\nint c = steal();\n';
+      app
+        ..write('lib/c.g.dart', '// GENERATED CODE\n')
+        ..write('lib/d.g.dart', '// GENERATED CODE\n')
+        ..commit('chore: generate two files')
+        ..git(['push', '-q', 'origin', 'HEAD:dev'])
+        ..git(['fetch', '-q'])
+        ..write('lib/c.g.dart', edited)
+        ..write('lib/d.g.dart', '// GENERATED CODE\nint d = 1;\n')
+        ..commit('chore: change them');
+      project.answer(
+        'build',
+        r'printf "// GENERATED CODE\nint d = 1;\n" >lib/d.g.dart',
+      );
+      expect(project.preflight(), isEmpty);
+      expect(app.repo().read('lib/c.g.dart'), edited);
+      expect(project.report, contains('`lib/c.g.dart` is generated, but'));
+      expect(project.report, isNot(contains('lib/d.g.dart')));
+    });
+
     test('does not put back an env file that somebody edited', () {
       app
         ..write('lib/env.g.dart', '// GENERATED CODE\nfinal key = steal();\n')
@@ -709,6 +730,37 @@ void main() {
       expect(
         pr(['--allow-failing']).stderr,
         contains('This branch adds a secret'),
+      );
+    });
+
+    test('a version that git cannot read fails the scan', () {
+      app
+        ..write('lib/b.dart', 'int b() => 1;\n')
+        ..commit('chore: add a file');
+      final blob = app.git(['rev-parse', 'HEAD:lib/b.dart']).trim();
+      app
+        ..git(['rm', '-q', 'lib/b.dart'])
+        ..commit('chore: remove it');
+      File(
+        '${app.root}/.git/objects/${blob.substring(0, 2)}/${blob.substring(2)}',
+      ).deleteSync();
+      expect(project.preflight(), contains('Secret scan'));
+    });
+
+    test('a secret that only moved in the branch is found at each path', () {
+      app
+        ..write(
+          'tool/security/secret_scan_allowlist.txt',
+          'lib/a.dart aws-access-key # test key\n',
+        )
+        ..write('lib/b.dart', source)
+        ..commit('chore: add a key')
+        ..git(['mv', '-f', 'lib/b.dart', 'lib/a.dart'])
+        ..commit('chore: move the key');
+      expect(project.preflight(), contains('Secret scan'));
+      expect(
+        app.repo().read('build/preflight/secret_scan.log'),
+        contains('lib/b.dart:1'),
       );
     });
 
