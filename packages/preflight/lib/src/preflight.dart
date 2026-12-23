@@ -590,16 +590,14 @@ Baseline readBaseline(Repo repo) => switch (repo.read(baselinePath)) {
 /// Lines that this change adds to the files that let a problem through.
 List<(String, int)> newExceptions(Repo repo) => [
   for (final path in [allowlistPath, risksPath, knownFailuresPath])
-    if (_entries(repo.read(path)).difference(_entries(repo.atBase(path)))
-        case final added when added.isNotEmpty)
-      (path, added.length),
+    if (const LineSplitter().convert(repo.read(path) ?? '') case final lines)
+      if ((repo.changedLines[path] ?? const <int>{})
+              .map((n) => lines[n - 1].trim())
+              .where((l) => l.contains(RegExp('[A-Za-z0-9]')) && l[0] != '#')
+              .length
+          case final added when added > 0)
+        (path, added),
 ];
-
-Set<String> _entries(String? text) => {
-  for (final line in const LineSplitter().convert(text ?? ''))
-    if (RegExp('[A-Za-z0-9]').hasMatch(line) && !line.startsWith('#'))
-      line.trim(),
-};
 
 String currentBranch(Repo repo) =>
     Platform.environment['GITHUB_HEAD_REF'] ??

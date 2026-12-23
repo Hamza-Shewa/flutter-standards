@@ -48,7 +48,12 @@ List<SecretFinding> scanForSecrets(String path, String? text) => [
   if (text != null)
     for (final (i, line) in const LineSplitter().convert(text).indexed)
       for (final MapEntry(key: rule, value: pattern) in secretRules.entries)
-        if (pattern.hasMatch(line)) SecretFinding(path, i + 1, rule),
+        // A zero byte ends a word in a binary file, and is half of an ASCII
+        // letter in UTF-16.
+        if (pattern.hasMatch(line) ||
+            line.contains('\x00') &&
+                pattern.hasMatch(line.replaceAll('\x00', '')))
+          SecretFinding(path, i + 1, rule),
 ];
 
 /// One reviewed exception per line: `<path glob> [rule]  # reason`.

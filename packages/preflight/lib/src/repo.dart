@@ -97,10 +97,8 @@ class Repo {
     return f.existsSync() ? f.readAsStringSync() : null;
   }
 
-  /// Any file as text. Bytes that are not ASCII may come out wrong, and the
-  /// zero bytes of UTF-16 are left out, so ASCII patterns match in every file.
-  String readRaw(String path) =>
-      latin1.decode(file(path).readAsBytesSync()).replaceAll('\x00', '');
+  /// Any file as text, whatever its encoding. Only ASCII comes out right.
+  String readRaw(String path) => latin1.decode(file(path).readAsBytesSync());
 
   String git(List<String> args) {
     final result = Process.runSync(

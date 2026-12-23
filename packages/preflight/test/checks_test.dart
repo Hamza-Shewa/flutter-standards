@@ -27,6 +27,7 @@ void main() {
     for (final (name, bytes) in [
       ('utf8', utf8.encode('مفتاح $secret')),
       ('latin1', latin1.encode('clé $secret')),
+      ('binary', latin1.encode('key\x00${secret.split(' ').last}\x00next')),
       (
         'utf16',
         [
@@ -47,7 +48,8 @@ void main() {
 
   test('the report names files with new exceptions', () {
     final box = Sandbox()
-      ..write(allowlistPath, '# About\nlib/a.dart sentry-dsn # fake\n');
+      ..write(allowlistPath, '# About\nlib/a.dart sentry-dsn # fake\n')
+      ..write(risksPath, 'id: a\nby: Sam\nid: b\nby: PENDING\n');
     final base = box.commit();
     expect(newExceptions(box.repo(base: base)), isEmpty);
     box
@@ -55,9 +57,13 @@ void main() {
         allowlistPath,
         '# More\nlib/a.dart sentry-dsn # fake\nlib/** gitlab-token # x\n',
       )
-      ..write(knownFailuresPath, 'test/a_test.dart::a\n');
+      ..write(knownFailuresPath, 'test/a_test.dart::a\n')
+      // The new line exists already, for another risk.
+      ..write(risksPath, 'id: a\nby: Sam\nid: b\nby: Sam\n')
+      ..commit();
     expect(newExceptions(box.repo(base: base)), [
       (allowlistPath, 1),
+      (risksPath, 1),
       (knownFailuresPath, 1),
     ]);
   });
