@@ -46,12 +46,12 @@ void main() {
     }
   });
 
-  test('the report names files with new exceptions', () {
+  test('the report names every change to a list of exceptions', () {
     final box = Sandbox()
       ..write(allowlistPath, '# About\nlib/a.dart sentry-dsn # fake\n')
       ..write(risksPath, 'id: a\nby: Sam\nid: b\nby: PENDING\n');
     final base = box.commit();
-    expect(newExceptions(box.repo(base: base)), isEmpty);
+    expect(changedExceptions(box.repo(base: base)), isEmpty);
     box
       ..write(
         allowlistPath,
@@ -61,11 +61,14 @@ void main() {
       // The new line exists already, for another risk.
       ..write(risksPath, 'id: a\nby: Sam\nid: b\nby: Sam\n')
       ..commit();
-    expect(newExceptions(box.repo(base: base)), [
+    expect(changedExceptions(box.repo(base: base)), [
       (allowlistPath, 1),
       (risksPath, 1),
       (knownFailuresPath, 1),
     ]);
+    // An approval that moves from one risk to another.
+    box.write(risksPath, 'id: a\nby: PENDING\nid: b\nby: Sam\n');
+    expect(changedExceptions(box.repo(base: base)), contains((risksPath, 0)));
   });
 
   test('a table cell of the report stays on one line', () {

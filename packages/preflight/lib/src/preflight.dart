@@ -81,8 +81,8 @@ class Preflight {
         '- Working tree: **uncommitted changes** (this run does not prove the commit)',
       if (skipOsv)
         '- **Incomplete run**: the vulnerability lookup was skipped (--skip-osv)',
-      for (final (path, count) in newExceptions(repo))
-        '- **Review first:** `$path` has $count new lines, which allow something',
+      for (final (path, count) in changedExceptions(repo))
+        '- **Review first:** `$path`, which lets problems through, has $count new lines',
       if (isAdopting(repo) && repo.atBase(pinPath) != null)
         '- Moves to a new version of the standard, so the baseline was recorded again',
       '- Run by: ${repo.tryGit(['config', 'user.name'])?.trim()} on '
@@ -587,16 +587,25 @@ Baseline readBaseline(Repo repo) => switch (repo.read(baselinePath)) {
   null => Baseline(issues: {}, coverage: null),
 };
 
-/// Lines that this change adds to the files that let a problem through.
-List<(String, int)> newExceptions(Repo repo) => [
-  for (final path in [allowlistPath, risksPath, knownFailuresPath])
-    if (const LineSplitter().convert(repo.read(path) ?? '') case final lines)
-      if ((repo.changedLines[path] ?? const <int>{})
-              .map((n) => lines[n - 1].trim())
-              .where((l) => l.contains(RegExp('[A-Za-z0-9]')) && l[0] != '#')
-              .length
-          case final added when added > 0)
-        (path, added),
+/// Files that let a problem through and that this change touches, each with the
+/// number of lines that are new. A line that only moved counts as no new line,
+/// but the file is still named.
+List<(String, int)> changedExceptions(Repo repo) {
+  final result = <(String, int)>[];
+  for (final path in [allowlistPath, risksPath, knownFailuresPath]) {
+    final now = _entries(repo.read(path));
+    final before = _entries(repo.atBase(path));
+    if (now.join('\n') == before.join('\n')) continue;
+    result.add((path, now.where((line) => !before.remove(line)).length));
+  }
+  return result;
+}
+
+List<String> _entries(String? text) => [
+  for (final line in const LineSplitter().convert(text ?? ''))
+    if (line.trim() case final entry
+        when entry.contains(RegExp('[A-Za-z0-9]')) && !entry.startsWith('#'))
+      entry,
 ];
 
 String currentBranch(Repo repo) =>
