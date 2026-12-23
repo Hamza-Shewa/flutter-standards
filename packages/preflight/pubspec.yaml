@@ -1,0 +1,12 @@
+name: flutter_standards_preflight
+description: Setup, preflight and pull request checks.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+# No runtime dependencies, and relative imports only: repositories run
+# bin/standards.dart from a plain checkout, without `pub get`.
+dev_dependencies:
+  test: ^1.25.0

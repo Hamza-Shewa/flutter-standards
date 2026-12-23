@@ -1,0 +1,360 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'analysis.dart';
+import 'baseline.dart';
+import 'change_rules.dart';
+import 'preflight.dart';
+import 'repo.dart';
+import 'standard.dart';
+import 'test_run.dart';
+
+const draftPath = 'build/standards/pull_request.md';
+const _failedBanner = '> **Preflight failed. Do not merge.**';
+
+/// The sections of a pull request form: heading to text, without comments.
+Map<String, String> parseSections(String body) {
+  final text = body
+      .replaceAll('\r\n', '\n')
+      .replaceAll(RegExp('<!--.*?-->', dotAll: true), '');
+  final result = <String, String>{};
+  final headings = RegExp(r'^## (.+)$', multiLine: true).allMatches(text);
+  for (final (i, m) in headings.indexed) {
+    final end = headings.elementAtOrNull(i + 1)?.start ?? text.length;
+    result[m[1]!.trim()] = text.substring(m.end, end).trim();
+  }
+  return result;
+}
+
+final _notApplicable = RegExp(
+  r'^not applicable\b[\s,.:;-]*(because\b)?',
+  caseSensitive: false,
+);
+final _ticked = RegExp(r'^\s*- \[[xX]\] ', multiLine: true);
+final _image = RegExp(r'!\[[^\]]*\]\([^)]+\)|<img\s');
+
+/// Everything that is wrong with a form. [commit] is the head of the pull
+/// request; [screens] are the changed screens, when they are known.
+List<String> checkForm(
+  String body, {
+  required String template,
+  required String commit,
+  List<String> screens = const [],
+}) {
+  final sections = parseSections(body);
+  final problems = <String>[
+    if (creditsTool(body)) 'Do not credit a tool as author or helper.',
+  ];
+  for (final name in parseSections(template).keys) {
+    final text = sections[name];
+    if (text == null) {
+      problems.add('$name: the section is missing.');
+      continue;
+    }
+    if (text.isEmpty || text.contains('_Write here')) {
+      problems.add('$name: not filled in.');
+      continue;
+    }
+    if (name == 'Type') {
+      if (_ticked.allMatches(text).length != 1) {
+        problems.add('Type: tick exactly one.');
+      }
+      continue;
+    }
+    if (name == 'Preflight') {
+      problems.addAll(_checkReport(text, commit));
+      continue;
+    }
+    final reason = _notApplicable.firstMatch(text);
+    final words = (reason == null ? text : text.substring(reason.end))
+        .split(RegExp(r'\s+'))
+        .where((w) => RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(w))
+        .length;
+    if (words < 3) {
+      problems.add(
+        reason == null
+            ? '$name: says too little.'
+            : '$name: say why it does not apply.',
+      );
+    }
+    if (name == 'Screens' && screens.isNotEmpty && !_image.hasMatch(text)) {
+      problems.add('Screens: add images of ${screens.join(', ')}.');
+    }
+  }
+  return problems;
+}
+
+List<String> _checkReport(String report, String commit) => [
+  if (!report.contains('# Preflight: PASSED')) 'Preflight: it did not pass.',
+  if (!report.contains('Commit: `$commit`'))
+    'Preflight: the report is not for commit ${commit.substring(0, 8)}.',
+  if (report.contains('uncommitted changes'))
+    'Preflight: it ran with uncommitted changes.',
+  if (report.contains('Incomplete run')) 'Preflight: the run was incomplete.',
+];
+
+class PullRequest {
+  PullRequest(this.repo, this.standard);
+
+  final Repo repo;
+  final Standard standard;
+
+  late final _commit = repo.git(['rev-parse', 'HEAD']).trim();
+  late final _template = standard.lockedFiles[templatePath]!;
+  static const templatePath = '.github/pull_request_template.md';
+
+  Map<String, dynamic> _facts() {
+    final text = repo.read(factsPath);
+    final facts = text == null
+        ? null
+        : jsonDecode(text) as Map<String, dynamic>;
+    if (facts?['commit'] != _commit) {
+      throw StandardsError(
+        'There is no preflight report for ${_commit.substring(0, 8)}. '
+        'Commit everything and run tool/preflight.sh.',
+      );
+    }
+    return facts!;
+  }
+
+  /// Writes the draft, or refreshes the parts that the tool fills in.
+  void _writeDraft(Map<String, dynamic> facts, String repository) {
+    final draft = repo.file(draftPath)..parent.createSync(recursive: true);
+    var body = draft.existsSync() ? draft.readAsStringSync() : _template;
+    // One report heading, not two, and nothing that could end the section.
+    body = replaceSection(body, 'Preflight', repo.read(reportPath)!.trim());
+    final sections = parseSections(body);
+    void suggest(String name, String text) {
+      if (sections[name]?.startsWith('_Write here') ?? false) {
+        body = replaceSection(body, name, text);
+      }
+    }
+
+    final areas = facts['areas'] as Map<String, dynamic>? ?? {};
+    suggest(
+      'For the reviewer',
+      [
+        'Size: ${facts['size']}.',
+        '',
+        '- Start here: _Write here: the file or commit to read first._',
+        '- Look closely at: _Write here: what is risky or unusual, and why._',
+        '- Mechanical, skim it: _Write here: moves, renames, or "nothing"._',
+        '',
+        '| Area | Change | What happened there |',
+        '|---|---|---|',
+        for (final MapEntry(key: area, value: size) in areas.entries)
+          '| `$area` | $size | _Write here_ |',
+      ].join('\n'),
+    );
+    final changedTests = [
+      for (final path in repo.changed.keys)
+        if (path.startsWith('test/') && path.endsWith('_test.dart')) path,
+    ];
+    if (changedTests.isNotEmpty) {
+      suggest(
+        'Tests',
+        [
+          for (final path in changedTests)
+            '- `$path`${hasRegressionTag(repo.read(path)!) ? ' (regression)' : ''}: _Write here: what it proves._',
+        ].join('\n'),
+      );
+    }
+    final screens = (facts['screens'] as List? ?? []).cast<String>();
+    final goldens = (facts['goldens'] as List? ?? []).cast<String>();
+    if (goldens.isNotEmpty) {
+      String image(String ref, String path) =>
+          '![](https://github.com/$repository/blob/$ref/${Uri.encodeFull(path)}?raw=true)';
+      suggest(
+        'Screens',
+        [
+          '| Golden | Before | After |',
+          '|---|---|---|',
+          for (final path in goldens)
+            '| ${path.split('/').skip(path.split('/').length - 2).join('/')} '
+                '| ${repo.changed[path] == null ? 'new' : image(repo.mergeBase, repo.changed[path]!)} '
+                '| ${image(_commit, path)} |',
+        ].join('\n'),
+      );
+    } else if (screens.isEmpty) {
+      suggest('Screens', 'Not applicable, because no screen changed.');
+    }
+    final ids = _changedIds();
+    if (ids.isNotEmpty) suggest('Semantic IDs', ids.join('\n'));
+    final ignores = (facts['ignores'] as List? ?? []).cast<String>();
+    suggest(
+      'Verification',
+      [
+        '- analyze: ${facts['analysis'] ?? 'not run'}',
+        '- tests: ${facts['tests'] ?? 'not run'}',
+        '- coverage: ${facts['coverage'] ?? 'not run'}',
+        for (final ignore in ignores) '- new lint exception: `$ignore`',
+        '- mutation check: _Write here: which line you broke, and which test failed._',
+        '- not run: _Write here: what was not checked, and why._',
+      ].join('\n'),
+    );
+    draft.writeAsStringSync(body);
+  }
+
+  static final _id = RegExp(
+    r"(?:semanticsIdentifier|semanticId|identifier):\s*'([^']+)'",
+  );
+
+  List<String> _changedIds() {
+    final before = <String>{};
+    final after = <String>{};
+    repo.changed.forEach((path, old) {
+      if (!path.startsWith('lib/') || !path.endsWith('.dart')) return;
+      Iterable<String> ids(String? text) =>
+          _id.allMatches(text ?? '').map((m) => m[1]!);
+      after.addAll(ids(repo.read(path)));
+      if (old != null) before.addAll(ids(repo.atBase(old)));
+    });
+    return [
+      for (final id in after.difference(before)) '- added `$id`',
+      for (final id in before.difference(after)) '- removed `$id`',
+    ];
+  }
+
+  Future<String> _gh(List<String> args) async {
+    final result = await Process.run('gh', args, workingDirectory: repo.root);
+    if (result.exitCode != 0) {
+      throw StandardsError(
+        'gh ${args.take(2).join(' ')} failed: ${(result.stderr as String).trim()}',
+      );
+    }
+    return (result.stdout as String).trim();
+  }
+
+  /// Checks the form of a pull request that exists already.
+  Future<void> check(String number) async {
+    final pr =
+        jsonDecode(
+              await _gh([
+                'pr',
+                'view',
+                number,
+                '--json',
+                'title,body,headRefOid',
+              ]),
+            )
+            as Map<String, dynamic>;
+    final problems = [
+      for (final p in checkSubject(pr['title'] as String)) 'Title: $p',
+      ...checkForm(
+        pr['body'] as String,
+        template: _template,
+        commit: pr['headRefOid'] as String,
+      ),
+    ];
+    if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
+    stdout.writeln('The form is complete.');
+  }
+
+  /// Opens the pull request, or updates the one that this branch has.
+  Future<void> submit({String? title, bool allowFailing = false}) async {
+    final facts = _facts();
+    final passed = facts['passed'] == true;
+    if (!passed && !allowFailing) {
+      throw StandardsError(
+        'Preflight did not pass for this commit. Fix what fails first. '
+        '(--allow-failing opens a pull request that nobody may merge.)',
+      );
+    }
+    final subject = title ?? repo.git(['log', '-1', '--format=%s']).trim();
+    final titleProblems = checkSubject(subject);
+    if (titleProblems.isNotEmpty) {
+      throw StandardsError(
+        'Title "$subject": ${titleProblems.join(' ')}\n'
+        'Give another one with --title "...".',
+      );
+    }
+    final repository = await _gh([
+      'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', //
+    ]);
+    _writeDraft(facts, repository);
+    final body = repo.read(draftPath)!;
+    final problems = [
+      for (final p in checkForm(
+        body,
+        template: _template,
+        commit: _commit,
+        screens: (facts['screens'] as List? ?? []).cast<String>(),
+      ))
+        if (passed || p != 'Preflight: it did not pass.') p,
+    ];
+    if (problems.isNotEmpty) {
+      throw StandardsError(
+        '${problems.join('\n')}\n\nFill in $draftPath, then run tool/pr.sh again.',
+      );
+    }
+
+    final branch = currentBranch(repo);
+    final pushed = repo.tryGit(['ls-remote', 'origin', 'refs/heads/$branch']);
+    if (pushed == null || !pushed.startsWith(_commit)) {
+      throw StandardsError(
+        'Push this commit first: git push -u origin $branch',
+      );
+    }
+    final file = repo.file('build/standards/pull_request_body.md')
+      ..writeAsStringSync(passed ? body : '$_failedBanner\n\n$body');
+    final open = await _gh([
+      'pr', 'list', '--head', branch, '--state', 'open', //
+      '--json', 'number', '--jq', '.[0].number // empty',
+    ]);
+    if (open.isNotEmpty) {
+      await _gh([
+        'pr', 'edit', open, '--body-file', file.path, //
+        if (title != null) ...['--title', title],
+      ]);
+      stdout.writeln(
+        await _gh(['pr', 'view', open, '--json', 'url', '--jq', '.url']),
+      );
+      return;
+    }
+    stdout.writeln(
+      await _gh([
+        'pr', 'create', '--base', repo.config!.base, '--head', branch, //
+        '--title', subject,
+        '--body-file', file.path,
+      ]),
+    );
+  }
+}
+
+String replaceSection(String body, String name, String text) {
+  final heading = RegExp('^## ${RegExp.escape(name)}\$', multiLine: true);
+  final start = heading.firstMatch(body);
+  if (start == null) return '${body.trimRight()}\n\n## $name\n\n$text\n';
+  final next = RegExp(
+    r'^## ',
+    multiLine: true,
+  ).allMatches(body, start.end).firstOrNull;
+  final rest = next == null ? '' : '\n${body.substring(next.start)}';
+  return '${body.substring(0, start.end)}\n\n$text\n$rest';
+}
+
+/// Records what is wrong today, so that only new problems fail. An existing
+/// baseline can only shrink, except in the change that moves to a new version.
+Future<Baseline> recordBaseline(Repo repo, Preflight preflight) async {
+  final issues = await preflight.analyze();
+  final errors = issues.where((i) => i.isError).length;
+  if (errors > 0)
+    stdout.writeln('$errors analyzer errors: preflight will fail.');
+  double? coverage;
+  try {
+    coverage = await preflight.runTests();
+  } on StandardsError catch (e) {
+    stdout.writeln('Coverage was not recorded. $e');
+  }
+  final counts = countIssues(issues);
+  final existing = repo.read(baselinePath);
+  final baseline = existing == null || isAdopting(repo)
+      ? Baseline(issues: counts, coverage: coverage)
+      : Baseline.parse(
+          existing,
+        ).renamed(repo.changed).shrunkTo(counts, coverage);
+  repo.file(baselinePath)
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(baseline.encode());
+  return baseline;
+}

@@ -1,0 +1,14 @@
+name: flutter_standards_ui_test
+description: Checks a screen in every state, language and size, with golden images.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.11.0
+
+# Nothing from pub.dev, so it can never conflict with an app.
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter

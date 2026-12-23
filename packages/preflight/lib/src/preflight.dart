@@ -1,0 +1,609 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'analysis.dart';
+import 'audit.dart';
+import 'baseline.dart';
+import 'change_rules.dart';
+import 'coverage.dart';
+import 'repo.dart';
+import 'screens.dart';
+import 'secrets.dart';
+import 'standard.dart';
+import 'test_run.dart';
+import 'translations.dart';
+
+const reportPath = 'build/preflight/report.md';
+const factsPath = 'build/preflight/facts.json';
+const knownFailuresPath = 'tool/preflight/known_failing_tests.txt';
+const allowlistPath = 'tool/security/secret_scan_allowlist.txt';
+const risksPath = 'tool/security/accepted_risks.json';
+const _work = 'build/standards';
+
+/// A step found problems. Each one is a line in the output.
+class _Problems implements Exception {
+  _Problems(this.lines);
+  final List<String> lines;
+}
+
+class Preflight {
+  Preflight(this.repo, this.standard, {this.skipOsv = false});
+
+  final Repo repo;
+  final Standard standard;
+  final bool skipOsv;
+
+  /// What the pull request form needs to know about this run.
+  final facts = <String, Object?>{};
+  final _rows = <String>[];
+  final _failed = <String>{};
+  List<Issue> _issues = [];
+
+  Future<bool> run() async {
+    final out = Directory('${repo.root}/build/preflight');
+    if (out.existsSync()) out.deleteSync(recursive: true);
+    out.createSync(recursive: true);
+    Directory('${repo.root}/$_work').createSync(recursive: true);
+
+    final commit = repo.git(['rev-parse', 'HEAD']).trim();
+    final dirtyBefore = _status();
+    repo.tryGit(['fetch', '--quiet', 'origin', repo.config!.base]);
+
+    const packages = 'Dependencies (pub get)';
+    await _step('Locked standard', _lock);
+    await _step('Size', _size);
+    await _step('Names', _names);
+    await _step('Commit messages', _commits);
+    await _step('Case-colliding paths', _caseCollisions);
+    await _step('Secret scan', _secrets);
+    await _step('Translations', _translations);
+    await _step('Flutter version', _flutterVersion);
+    await _step(packages, _packages);
+    await _step('Generated code', _generatedCode, after: packages);
+    await _step('Formatting', _formatting, after: packages);
+    await _step('Analysis', _analysis, after: packages);
+    await _step('Tests', _tests, after: packages);
+    await _step('Changed lines are tested', _coverage, after: 'Tests');
+    await _step('Regression tests', _regression, after: 'Tests');
+    if (repo.config!.hasUi) {
+      await _step('Screens and goldens', _screens, after: 'Tests');
+    }
+    await _step('Dependency audit', _audit, after: packages);
+
+    final passed = _failed.isEmpty;
+    final dirty = dirtyBefore.isNotEmpty || _status().isNotEmpty;
+    final report = [
+      '# Preflight: ${passed ? 'PASSED' : 'FAILED'}',
+      '',
+      '- Commit: `$commit` on `${currentBranch(repo)}`',
+      '- Compared with: `${repo.baseRef}` at `${repo.mergeBase.substring(0, 8)}`',
+      if (dirty)
+        '- Working tree: **uncommitted changes** (this run does not prove the commit)',
+      if (skipOsv)
+        '- **Incomplete run**: the vulnerability lookup was skipped (--skip-osv)',
+      if (isAdopting(repo) && repo.atBase(pinPath) != null)
+        '- Moves to a new version of the standard, so the baseline was recorded again',
+      '- Run by: ${repo.tryGit(['config', 'user.name'])?.trim()} on '
+          '${Platform.localHostname.split('.').first}, '
+          '${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z',
+      '- Standard: ${standard.version ?? 'not a release'} (`${standard.sha.substring(0, 8)}`), Dart ${Platform.version.split(' ').first}, ${Platform.operatingSystem}',
+      '',
+      '| Step | Result | Time | Details |',
+      '|---|---|---|---|',
+      ..._rows,
+      '',
+      'Logs are in `build/preflight/`.',
+      '',
+    ].join('\n');
+    repo.file(reportPath).writeAsStringSync(report);
+    facts.addAll({
+      'commit': commit,
+      'base': repo.config!.base,
+      'passed': passed && !dirty && !skipOsv,
+      'failed': _failed.toList(),
+    });
+    repo.file(factsPath).writeAsStringSync(jsonEncode(facts));
+    stdout.write('\n$report');
+    return passed;
+  }
+
+  String _status() => repo.git(['status', '--porcelain']).trim();
+
+  Future<void> _step(
+    String name,
+    Future<String> Function() body, {
+    String? after,
+  }) async {
+    if (after != null && _failed.contains(after) && !_ranFully(after)) {
+      _failed.add(name);
+      _rows.add('| $name | **NOT RUN** | | needs "$after" |');
+      return;
+    }
+    stdout.writeln('\n==> $name');
+    final watch = Stopwatch()..start();
+    final log =
+        '${name.toLowerCase().replaceAll(RegExp('[^a-z0-9]+'), '_')}.log';
+    String result;
+    String details;
+    List<String> lines;
+    try {
+      details = await body();
+      result = 'PASS';
+      lines = [details];
+    } on _Problems catch (e) {
+      lines = e.lines;
+      details =
+          '${lines.length} problem${lines.length == 1 ? '' : 's'}, see $log';
+      result = '**FAIL**';
+      _failed.add(name);
+    } on Exception catch (e) {
+      lines = const LineSplitter().convert('$e');
+      details = 'see $log';
+      result = '**FAIL**';
+      _failed.add(name);
+    }
+    repo
+        .file('build/preflight/$log')
+        .writeAsStringSync('${lines.join('\n')}\n');
+    lines.take(40).forEach(stdout.writeln);
+    if (lines.length > 40) {
+      stdout.writeln('... ${lines.length - 40} more in build/preflight/$log');
+    }
+    _rows.add(
+      '| $name | $result | ${watch.elapsed.inSeconds}s | ${tableCell(details)} |',
+    );
+  }
+
+  /// Failing tests still leave results that later steps can use.
+  bool _ranFully(String step) => step == 'Tests' && _testRun != null;
+
+  Future<String> _exec(
+    String command,
+    List<String> args, {
+    String? workingDirectory,
+    bool allowFailure = false,
+    bool withErrors = false,
+  }) async {
+    final process = await Process.start(
+      command,
+      args,
+      workingDirectory: workingDirectory ?? repo.root,
+    );
+    const decoder = Utf8Decoder(allowMalformed: true);
+    final output = StringBuffer();
+    final errors = StringBuffer();
+    final code = (await Future.wait([
+      process.stdout.transform(decoder).forEach(output.write).then((_) => 0),
+      process.stderr.transform(decoder).forEach(errors.write).then((_) => 0),
+      process.exitCode,
+    ])).last;
+    if (code != 0 && !allowFailure) {
+      throw StandardsError(
+        '$command ${args.join(' ')} failed ($code)\n$output$errors'.trim(),
+      );
+    }
+    return withErrors ? '$errors$output' : '$output';
+  }
+
+  Never _fail(List<String> lines) => throw _Problems(lines);
+
+  Future<String> _lock() async {
+    final problems = checkLock(repo, standard);
+    final ignores = newIgnores(repo);
+    facts['ignores'] = [for (final (line, hasReason: _) in ignores) line];
+    problems.addAll([
+      for (final (line, :hasReason) in ignores)
+        if (!hasReason) '$line: add ", because <reason>".',
+    ]);
+    if (problems.isNotEmpty) _fail(problems);
+    return '${standard.version}, unchanged';
+  }
+
+  Future<String> _size() async {
+    final size = ChangeSize.of(repo);
+    facts['size'] = '$size';
+    facts['areas'] = {
+      for (final MapEntry(key: area, value: s) in size.areas.entries)
+        area: '${s.files} files, ${s.lines} lines',
+    };
+    if (size.problems.isNotEmpty) {
+      _fail([
+        ...size.problems,
+        'Split it into pull requests that each do one thing. Largest areas:',
+        for (final MapEntry(key: area, value: s) in size.areas.entries.take(10))
+          '  $area: ${s.files} files, ${s.lines} lines',
+      ]);
+    }
+    return '$size';
+  }
+
+  Future<String> _names() async {
+    final branch = currentBranch(repo);
+    final problems = [
+      if (branch != repo.config!.base) ?checkBranch(branch),
+      ...checkNames(repo),
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    return branch;
+  }
+
+  Future<String> _commits() async {
+    final problems = checkCommits(repo);
+    if (problems.isNotEmpty) _fail(problems);
+    final count = repo.git([
+      'rev-list', '--count', '--no-merges', '${repo.mergeBase}..HEAD', //
+    ]).trim();
+    return '$count commits';
+  }
+
+  Future<String> _caseCollisions() async {
+    final seen = <String, String>{};
+    final problems = [
+      for (final path in repo.files)
+        if (seen.putIfAbsent(path.toLowerCase(), () => path) != path)
+          '$path and ${seen[path.toLowerCase()]} differ only by letter case.',
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    return '${repo.files.length} files';
+  }
+
+  Future<String> _secrets() async {
+    final allowances = SecretAllowance.parse(repo.read(allowlistPath));
+    final problems = [
+      for (final a in allowances)
+        if (!a.hasReason) '$allowlistPath: "${a.source}" gives no reason.',
+    ];
+    for (final path in repo.files) {
+      String? text;
+      try {
+        text = repo.read(path);
+      } on FileSystemException {
+        text = null; // Not text.
+      }
+      problems.addAll([
+        for (final finding in scanForSecrets(path, text))
+          if (!allowances.any((a) => a.allows(finding))) '$finding',
+      ]);
+    }
+    if (problems.isNotEmpty) _fail(problems);
+    return '${allowances.length} reviewed exceptions';
+  }
+
+  Future<String> _translations() async {
+    final languages = repo.config!.languages;
+    if (languages == null) return 'no translation files';
+    final files = languageFiles(repo);
+    if (files.isEmpty) throw StandardsError('No language files in $languages.');
+    final problems = newMissingTranslations(repo);
+    if (problems.isNotEmpty) _fail(problems);
+    return files.map(languageOf).join(', ');
+  }
+
+  Future<String> _flutterVersion() async {
+    final pin = repo.read('.flutter-version')?.trim();
+    if (pin == null) throw StandardsError('.flutter-version is missing.');
+    final version = await installedFlutter(repo.root);
+    if (version != pin) {
+      throw StandardsError('Flutter $version runs here, but $pin is required.');
+    }
+    return version;
+  }
+
+  Future<String> _packages() async {
+    await _exec('flutter', ['pub', 'get']);
+    return 'installed';
+  }
+
+  Future<String> _generatedCode() async {
+    final pubspec = repo.read('pubspec.yaml') ?? '';
+    if (!RegExp(r'^\s+build_runner:', multiLine: true).hasMatch(pubspec)) {
+      return 'nothing to generate';
+    }
+    // Obfuscated env files are different on every build.
+    final random = RegExp(r'(^|/)env[^/]*\.g\.dart$');
+    Map<String, String> snapshot() => {
+      for (final path in {
+        ...repo.git(['ls-files', '-m', '-o', '--exclude-standard']).split('\n'),
+      })
+        if (isGenerated(path) && !random.hasMatch(path))
+          path: repo.read(path) ?? '(deleted)',
+    };
+    final before = snapshot();
+    await _exec('dart', [
+      'run',
+      'build_runner',
+      'build',
+      '--delete-conflicting-outputs',
+    ]);
+    final after = snapshot();
+    final stale = {
+      ...before.keys,
+      ...after.keys,
+    }.where((path) => before[path] != after[path]).toList();
+    if (stale.isNotEmpty) {
+      _fail([for (final path in stale) '$path was not up to date. Commit it.']);
+    }
+    return 'up to date';
+  }
+
+  Future<String> _formatting() async {
+    final paths = [
+      for (final path in repo.changed.keys)
+        if (path.endsWith('.dart') && !isGenerated(path)) path,
+    ];
+    final problems = <String>[];
+    for (var i = 0; i < paths.length; i += 200) {
+      final output = await _exec('dart', [
+        'format',
+        '--output=none',
+        '--show=changed',
+        ...paths.skip(i).take(200),
+      ]);
+      problems.addAll([
+        for (final line in output.split('\n'))
+          if (line.startsWith('Changed ')) 'dart format ${line.substring(8)}',
+      ]);
+    }
+    if (problems.isNotEmpty) _fail(problems);
+    return '${paths.length} changed files';
+  }
+
+  Future<String> _analysis() async {
+    await _checkRulesLoad();
+    _issues = await analyze();
+    final baseline = readBaseline(repo).renamed(repo.changed);
+    final fresh = newIssues(_issues, baseline);
+    final problems = {
+      for (final i in _issues.where((i) => i.isError)) 'error: $i',
+      for (final i in fresh) 'new: $i',
+      if (repo.config!.hasUi)
+        for (final i in screenIssues(_issues, ChangedScreens.of(repo).files))
+          if (!fresh.contains(i)) 'on a changed screen: $i',
+    };
+    final old = _issues.where((i) => !i.isError).length;
+    facts['analysis'] =
+        '${_issues.length - old} errors, ${fresh.length} new issues, '
+        '$old in total (baseline ${baseline.issueCount})';
+    if (problems.isNotEmpty) _fail(problems.toList());
+    return '0 errors, 0 new, $old old issues';
+  }
+
+  Future<List<Issue>> analyze() async => parseAnalysis(
+    await _exec(
+      'dart',
+      ['analyze', '--format=json'],
+      allowFailure: true,
+      withErrors: true,
+    ),
+    repo.root,
+  );
+
+  /// A lint plugin that does not load reports nothing, which looks like a
+  /// pass. So first prove that it finds a known mistake.
+  Future<void> _checkRulesLoad() async {
+    final dir = Directory.systemTemp.createTempSync('standards_');
+    try {
+      final root = dir.resolveSymbolicLinksSync();
+      File('$root/pubspec.yaml').writeAsStringSync(
+        'name: canary\nenvironment:\n  sdk: ^${Platform.version.split(' ').first}\n',
+      );
+      File(
+        '$root/analysis_options.yaml',
+      ).writeAsStringSync(standard.lockedFiles['analysis_options.yaml']!);
+      File('$root/lib/canary.dart')
+        ..parent.createSync()
+        ..writeAsStringSync('const double accountBalance = 1;\n');
+      await _exec('dart', ['pub', 'get'], workingDirectory: root);
+      final output = await _exec(
+        'dart',
+        ['analyze', '--format=json'],
+        workingDirectory: root,
+        allowFailure: true,
+      );
+      if (!parseAnalysis(
+        output,
+        root,
+      ).any((i) => i.code == 'money_as_double')) {
+        throw StandardsError(
+          'The lint plugin did not load, so its rules were not checked.\n$output',
+        );
+      }
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  }
+
+  TestRun? _testRun;
+  LineHits _hits = {};
+
+  Future<String> _tests() async {
+    if (!Directory('${repo.root}/test').existsSync()) {
+      throw StandardsError('There are no tests.');
+    }
+    final screens = Directory('${repo.root}/$_work/screens');
+    if (screens.existsSync()) screens.deleteSync(recursive: true);
+    await runTests();
+    final run = _testRun!;
+    final known = parseKnownFailures(repo.read(knownFailuresPath));
+    final knownAtBase = repo.atBase(knownFailuresPath);
+    final added = knownAtBase == null
+        ? <String>{}
+        : known.difference(parseKnownFailures(knownAtBase));
+    final fresh = run.failed.difference(known);
+    final fixed = known.intersection(run.passed);
+    facts['tests'] =
+        '${run.passed.length} passed, ${run.failed.length} failed '
+        '(${run.failed.length - fresh.length} known), ${run.skipped.length} skipped';
+    final problems = [
+      for (final name in fresh) 'failed: $name',
+      for (final name in added) 'added to $knownFailuresPath: $name',
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    // Not a failure: a listed test may pass only sometimes.
+    for (final name in fixed) {
+      stdout.writeln('Passes now, remove it from $knownFailuresPath: $name');
+    }
+    return '${facts['tests']}${fixed.isEmpty ? '' : ', ${fixed.length} listed tests pass now'}';
+  }
+
+  /// Runs every test, plus one that loads all of `lib/` for the coverage.
+  Future<double> runTests() async {
+    final name = RegExp(
+      r'^name:\s*(\S+)',
+      multiLine: true,
+    ).firstMatch(repo.read('pubspec.yaml') ?? '')?[1];
+    const loader = '$_work/load_all_test.dart';
+    const json = '$_work/tests.json';
+    const lcov = '$_work/lcov.info';
+    repo.file(loader)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        loaderSource(name!, {
+          for (final path in repo.files.where(isLibCode))
+            path: repo.read(path)!,
+        }),
+      );
+    for (final old in [json, lcov]) {
+      if (repo.file(old).existsSync()) repo.file(old).deleteSync();
+    }
+    final output = await _exec('flutter', [
+      'test',
+      '--coverage',
+      '--coverage-path=$lcov',
+      '--file-reporter=json:$json',
+      'test',
+      loader,
+    ], allowFailure: true);
+    repo.file('build/preflight/test_output.log')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(output);
+    final report = repo.read(json);
+    if (report == null) throw StandardsError('No test ran.\n$output');
+    _testRun = TestRun.parse(report, repo.root, loader: loader);
+    _hits = parseLcov(repo.read(lcov) ?? '');
+    return totalCoverage(_hits);
+  }
+
+  Future<String> _coverage() async {
+    final total = totalCoverage(_hits);
+    final baseline = readBaseline(repo).coverage;
+    final change = ChangedCoverage.of(_hits, repo.changedLines);
+    facts['coverage'] =
+        '${change.percent}% of ${change.total} changed lines, $total% in total '
+        '(baseline ${baseline ?? 'not recorded'})';
+    final problems = [
+      // Runs differ by a few lines when a test depends on timing.
+      if (baseline != null && total < baseline - 0.1)
+        'Total coverage fell from $baseline% to $total%.',
+      if (!change.ok) ...[
+        '${change.percent}% of the changed lines are tested; ${ChangedCoverage.required}% are required. Not tested:',
+        for (final MapEntry(key: path, value: lines) in change.missed.entries)
+          '  $path: ${lines.join(', ')}',
+      ],
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    return '${facts['coverage']}';
+  }
+
+  Future<String> _regression() async {
+    final tagged = [
+      for (final path in repo.files)
+        if (path.startsWith('test/') &&
+            path.endsWith('_test.dart') &&
+            hasRegressionTag(repo.read(path)!))
+          path,
+    ];
+    final ran = {for (final t in _testRun!.passed) t.split('::').first};
+    if (!tagged.any(ran.contains)) {
+      throw StandardsError(
+        "No passing test is tagged 'regression'. Tag the tests that protect "
+        "behaviour which must not break: @Tags(['regression']).",
+      );
+    }
+    final subjects = repo
+        .git(['log', '--format=%s', '${repo.mergeBase}..HEAD'])
+        .split('\n');
+    final touched = tagged.where(repo.changed.containsKey).toList();
+    if (repo.changed.keys.any(isLibCode) &&
+        isFix(currentBranch(repo), subjects) &&
+        touched.isEmpty) {
+      throw StandardsError(
+        'This is a bug fix. Add a test tagged regression that fails without it.',
+      );
+    }
+    return '${tagged.length} files, ${touched.length} new or changed';
+  }
+
+  Future<String> _screens() async {
+    final classes = ChangedScreens.of(repo).classes;
+    final translated = {
+      for (final path in languageFiles(repo)) languageOf(path)!,
+    };
+    facts['screens'] = classes.toList();
+    facts['goldens'] = [
+      for (final path in repo.changed.keys)
+        if (path.startsWith('test/') &&
+            path.contains('goldens/') &&
+            path.endsWith('.png'))
+          path,
+    ];
+    final problems = [
+      for (final screen in classes)
+        ...checkScreenRecord(
+          screen,
+          repo.read('$_work/screens/$screen.json'),
+          languages: translated.isEmpty ? {'ar', 'en'} : translated,
+          goldensExpected: Platform.isMacOS,
+        ),
+    ];
+    if (problems.isNotEmpty) _fail(problems);
+    final compared = Platform.isMacOS
+        ? ''
+        : ', goldens not compared (not macOS)';
+    return '${classes.length} changed screens$compared';
+  }
+
+  Future<String> _audit() async {
+    final findings = [
+      ...parseOutdated(
+        await _exec('dart', ['pub', 'outdated', '--json', '--show-all']),
+      ),
+      if (!skipOsv)
+        ...await queryOsv(
+          parseHostedPackages(await _exec('dart', ['pub', 'deps', '--json'])),
+        ),
+    ];
+    final result = applyAcceptedRisks(
+      findings,
+      repo.read(risksPath),
+      DateTime.now(),
+    );
+    if (result.open.isNotEmpty) _fail(result.open);
+    return result.accepted.isEmpty
+        ? 'no findings'
+        : 'accepted: ${result.accepted.join('; ')}';
+  }
+}
+
+Baseline readBaseline(Repo repo) => switch (repo.read(baselinePath)) {
+  final text? => Baseline.parse(text),
+  null => Baseline(issues: {}, coverage: null),
+};
+
+String currentBranch(Repo repo) =>
+    Platform.environment['GITHUB_HEAD_REF'] ??
+    repo.git(['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+
+Future<String> installedFlutter(String root) async {
+  final result = await Process.run('flutter', [
+    '--version',
+    '--machine',
+  ], workingDirectory: root);
+  final text = result.stdout as String;
+  final json = jsonDecode(text.substring(text.indexOf('{')));
+  return (json as Map<String, dynamic>)['frameworkVersion'] as String;
+}
+
+/// A line break or a bar would break the table of the report.
+String tableCell(String text) =>
+    text.trim().replaceAll('|', r'\|').replaceAll(RegExp(r'\s*\n\s*'), ' ');

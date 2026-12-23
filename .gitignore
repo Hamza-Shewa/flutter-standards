@@ -1,0 +1,9 @@
+.dart_tool/
+build/
+packages/*/pubspec.lock
+.DS_Store
+.idea/
+.vscode/
+*.iml
+coverage/
+failures/

@@ -1,0 +1,255 @@
+import 'dart:io';
+
+import 'package:flutter_standards_preflight/src/baseline.dart';
+import 'package:flutter_standards_preflight/src/push_guard.dart';
+import 'package:flutter_standards_preflight/src/repo.dart';
+import 'package:flutter_standards_preflight/src/standard.dart';
+import 'package:test/test.dart' hide setUp;
+import 'package:test/test.dart' as t show setUp;
+
+import 'support.dart';
+
+void main() {
+  late Sandbox box;
+  late Sandbox standardBox;
+  late Standard standard;
+
+  t.setUp(() {
+    standardBox = Sandbox();
+    standard = releasedStandard(standardBox);
+    box = Sandbox()
+      ..write('pubspec.yaml', 'name: app\ndev_dependencies:\n  lints: any\n')
+      ..write('AGENTS.md', '# Ours\n\nKeep this.\n')
+      ..write('standards.yaml', 'kind: app\nbase: dev\n')
+      ..write('.github/PULL_REQUEST_TEMPLATE.md', 'old form');
+    box.commit();
+    setUp(box.repo(), standard, flutterVersion: '3.47.5');
+    box.commit('adopt');
+  });
+
+  List<String> lock({String kind = 'app', String base = 'dev'}) =>
+      checkLock(box.repo(kind: kind, base: base), standard);
+
+  test('setup leaves a repository that passes, and is stable', () {
+    expect(lock(), isEmpty);
+    expect(setUp(box.repo(), standard, flutterVersion: '9.9.9'), isEmpty);
+    expect(box.git(['status', '--porcelain']), isEmpty);
+  });
+
+  test('setup keeps what the repository had', () {
+    final repo = box.repo();
+    expect(repo.read('AGENTS.md'), startsWith('# Ours\n\nKeep this.\n\n<!--'));
+    expect(repo.read('pubspec.yaml'), contains('  lints: any\n'));
+    expect(repo.read('.flutter-version'), '3.47.5\n');
+    expect(
+      box.git(['ls-files', '.github']),
+      '.github/pull_request_template.md',
+    );
+  });
+
+  test('a logic package gets no UI test dependency', () {
+    final other = Sandbox()..write('pubspec.yaml', 'name: logic\n');
+    other.commit();
+    setUp(other.repo(kind: 'logic_package'), standard);
+    expect(other.repo().read('pubspec.yaml'), 'name: logic\n');
+    expect(checkLock(other.repo(kind: 'logic_package'), standard), isEmpty);
+  });
+
+  group('the lock fails when', () {
+    void breaks(String name, void Function() change, String expected) {
+      test(name, () {
+        change();
+        expect(lock(), contains(contains(expected)));
+      });
+    }
+
+    for (final path in [
+      'analysis_options.yaml',
+      'tool/preflight.sh',
+      'tool/pr.sh',
+      'tool/standards.sh',
+      '.github/pull_request_template.md',
+    ]) {
+      breaks(
+        '$path has one more character',
+        () => box.write(path, '${box.repo().read(path)}#'),
+        '$path was changed',
+      );
+    }
+    breaks(
+      'a locked file is deleted',
+      () => box.delete('analysis_options.yaml'),
+      'analysis_options.yaml is missing',
+    );
+    breaks(
+      'a folder has its own lint file',
+      () => box.write('lib/analysis_options.yaml', ''),
+      'lib/analysis_options.yaml: only the one in the root',
+    );
+    breaks(
+      'there is a second form',
+      () => box.write('docs/pull_request_template.md', ''),
+      'a second pull request template',
+    );
+    breaks(
+      'the agent rules are edited',
+      () => box.write(
+        'AGENTS.md',
+        box.repo().read('AGENTS.md')!.replaceFirst('mandatory', 'optional'),
+      ),
+      'AGENTS.md',
+    );
+    breaks(
+      'the UI test package is another version',
+      () => box.write(
+        'pubspec.yaml',
+        box.repo().read('pubspec.yaml')!.replaceFirst(standard.sha, 'main'),
+      ),
+      'flutter_standards_ui_test',
+    );
+    breaks(
+      'a script cannot run',
+      () => Process.runSync('chmod', ['-x', '${box.root}/tool/pr.sh']),
+      'tool/pr.sh is not executable',
+    );
+    breaks('the kind changes', () {
+      box.write('standards.yaml', 'kind: logic_package\nbase: dev\n');
+      box.commit();
+      box.write('standards.yaml', 'kind: app\nbase: dev\n');
+    }, 'kind can only change');
+
+    test('the version is not released', () {
+      standardBox.commit('not tagged');
+      final loose = Standard(standardBox.root);
+      setUp(box.repo(), loose);
+      expect(
+        checkLock(box.repo(), loose),
+        contains(contains('is not a released version')),
+      );
+    });
+
+    test('the version goes back', () {
+      final newer = releasedStandard(standardBox, tag: 'v1.1.0');
+      setUp(box.repo(), newer);
+      final base = box.commit('update');
+      expect(checkLock(box.repo(base: base), newer), isEmpty);
+
+      standardBox.git(['checkout', '-q', 'v1.0.0']);
+      final older = Standard(standardBox.root);
+      setUp(box.repo(), older);
+      expect(
+        checkLock(box.repo(base: base), older),
+        contains(contains('goes back to an older version')),
+      );
+    });
+  });
+
+  group('the baseline', () {
+    String withIssues(int count) => Baseline(
+      issues: {
+        'lib/a.dart': {'avoid_print': count},
+      },
+      coverage: 10,
+    ).encode();
+    late String base;
+    t.setUp(() {
+      box.write(baselinePath, withIssues(2));
+      base = box.commit('baseline');
+    });
+    test('may shrink', () {
+      box.write(baselinePath, withIssues(1));
+      expect(lock(base: base), isEmpty);
+    });
+    test('may not grow or disappear', () {
+      box.write(baselinePath, withIssues(3));
+      expect(lock(base: base), contains(contains('avoid_print 2 -> 3')));
+      box.delete(baselinePath);
+      expect(lock(base: base), contains(contains('was deleted')));
+    });
+    test('may grow with a new version of the standard', () {
+      final newer = releasedStandard(standardBox, tag: 'v1.1.0');
+      setUp(box.repo(), newer);
+      box.write(baselinePath, withIssues(3));
+      expect(checkLock(box.repo(base: base), newer), isEmpty);
+    });
+  });
+
+  test('the UI test dependency is added once, in every pubspec', () {
+    for (final pubspec in [
+      'name: a\n',
+      'name: a\ndev_dependencies:\n  lints: any\n',
+      'name: a\ndev_dependencies:\n${uiTestDependency('old')}  lints: any\n',
+    ]) {
+      final result = withUiTestDependency(pubspec, 'new');
+      expect('flutter_standards_ui_test'.allMatches(result), hasLength(1));
+      expect(result, contains(uiTestDependency('new')));
+      expect(result.contains('lints'), pubspec.contains('lints'));
+      expect(withUiTestDependency(result, 'new'), result);
+    }
+  });
+
+  test('the newest release is a commit, not a tag object', () {
+    expect(
+      newestRelease(
+        'tag2\trefs/tags/v2.0.0\ncommit2\trefs/tags/v2.0.0^{}\nc1\trefs/tags/v1.0.0\n',
+      ),
+      'commit2',
+    );
+    expect(
+      newestRelease('c2^\trefs/tags/v2.0.0^{}\nt2\trefs/tags/v2.0.0\n'),
+      'c2^',
+    );
+    expect(newestRelease('c1\trefs/tags/v1.0.0\n'), 'c1');
+    expect(newestRelease(''), isNull);
+  });
+
+  group('push', () {
+    late Repo repo;
+    late String sha;
+    String line({String? commit, String ref = 'refs/heads/feature/x'}) =>
+        'refs/heads/x ${commit ?? sha} $ref ${'0' * 40}\n';
+    void report(String text) => box.write('build/preflight/report.md', text);
+    t.setUp(() {
+      repo = box.repo();
+      sha = box.git(['rev-parse', 'HEAD']);
+    });
+
+    test('passes with a report for exactly this commit', () {
+      report('# Preflight: PASSED\n\n- Commit: `$sha` on `x`\n');
+      expect(checkPush(repo, line()), isEmpty);
+    });
+    for (final (name, text) in [
+      ('no report', ''),
+      ('a failed one', '# Preflight: FAILED\n- Commit: `SHA`'),
+      ('one of another commit', '# Preflight: PASSED\n- Commit: `abc`'),
+      (
+        'one with uncommitted changes',
+        '# Preflight: PASSED\n- Commit: `SHA`\n**uncommitted changes**',
+      ),
+      (
+        'an incomplete one',
+        '# Preflight: PASSED\n- Commit: `SHA`\n**Incomplete run**',
+      ),
+    ]) {
+      test('is blocked with $name', () {
+        report(text.replaceAll('SHA', sha));
+        expect(checkPush(repo, line()), hasLength(1));
+      });
+    }
+    test('deleting a branch or pushing a tag needs no report', () {
+      expect(checkPush(repo, line(commit: '0' * 40)), isEmpty);
+      expect(checkPush(repo, line(ref: 'refs/tags/v1')), isEmpty);
+    });
+
+    test('the hook is installed once and never replaces another', () {
+      final paths = installHooks(repo);
+      expect(paths, hasLength(2));
+      final path = paths.first;
+      expect(File(path).readAsStringSync(), contains('check-push'));
+      expect(installHooks(repo), paths);
+      File(path).writeAsStringSync('#!/bin/sh\necho mine\n');
+      expect(() => installHooks(repo), throwsA(isA<StandardsError>()));
+      expect(File(path).readAsStringSync(), contains('mine'));
+    });
+  });
+}

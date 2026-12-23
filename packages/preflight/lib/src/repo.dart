@@ -1,0 +1,224 @@
+import 'dart:convert';
+import 'dart:io';
+
+/// A failure to show to the user without a stack trace.
+class StandardsError implements Exception {
+  StandardsError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// What a repository says about itself in `standards.yaml`.
+class Config {
+  Config({
+    required this.kind,
+    required this.base,
+    this.languages,
+    this.skills = const [],
+  });
+
+  /// Reads flat `key: value` lines, so no YAML package is needed.
+  factory Config.parse(String text) {
+    final values = <String, String>{};
+    for (final raw in const LineSplitter().convert(text)) {
+      final line = raw.split('#').first.trim();
+      if (line.isEmpty) continue;
+      final at = line.indexOf(':');
+      if (at < 0) throw StandardsError('standards.yaml: cannot read "$raw".');
+      values[line.substring(0, at).trim()] = line.substring(at + 1).trim();
+    }
+    final unknown = values.keys.toSet().difference({
+      'kind',
+      'base',
+      'languages',
+      'skills',
+    });
+    if (unknown.isNotEmpty) {
+      throw StandardsError('standards.yaml: unknown key ${unknown.first}.');
+    }
+    if (!kinds.contains(values['kind'])) {
+      throw StandardsError(
+        'standards.yaml: kind must be one of ${kinds.join(', ')}.',
+      );
+    }
+    if ((values['base'] ?? '').isEmpty) {
+      throw StandardsError('standards.yaml: base (a branch name) is missing.');
+    }
+    final languages = values['languages'] ?? '';
+    return Config(
+      kind: values['kind']!,
+      base: values['base']!,
+      languages: languages.isEmpty ? null : languages,
+      skills: [
+        for (final name in (values['skills'] ?? '').split(','))
+          if (name.trim().isNotEmpty) name.trim(),
+      ],
+    );
+  }
+
+  static const kinds = ['app', 'ui_package', 'logic_package'];
+
+  final String kind;
+
+  /// The branch that pull requests go to.
+  final String base;
+
+  /// Folder of the translation files (`ar.json`, `en.arb`, ...), if any.
+  final String? languages;
+
+  /// Skills that coding agents need here, besides the shared ones.
+  final List<String> skills;
+
+  bool get hasUi => kind != 'logic_package';
+}
+
+final _generated = RegExp(
+  r'\.(g|gr|gen|freezed|config|mocks|pb|pbenum|pbjson)\.dart$',
+);
+
+bool isGenerated(String path) => _generated.hasMatch(path);
+
+bool isLibCode(String path) =>
+    path.startsWith('lib/') && path.endsWith('.dart') && !isGenerated(path);
+
+/// The repository being checked, compared with its base branch.
+class Repo {
+  Repo(this.root, {this.config, String? baseRef}) : _baseRef = baseRef;
+
+  final String root;
+  final Config? config;
+  final String? _baseRef;
+
+  File file(String path) => File('$root/$path');
+
+  String? read(String path) {
+    final f = file(path);
+    return f.existsSync() ? f.readAsStringSync() : null;
+  }
+
+  String git(List<String> args) {
+    final result = Process.runSync(
+      'git',
+      args,
+      workingDirectory: root,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    if (result.exitCode != 0) {
+      throw StandardsError(
+        'git ${args.first} failed: ${(result.stderr as String).trim()}',
+      );
+    }
+    return result.stdout as String;
+  }
+
+  String? tryGit(List<String> args) {
+    try {
+      return git(args);
+    } on StandardsError {
+      return null;
+    }
+  }
+
+  late final String baseRef = _baseRef ?? 'origin/${config!.base}';
+
+  /// Where this branch left the base branch.
+  late final String mergeBase = () {
+    final sha = tryGit(['merge-base', baseRef, 'HEAD'])?.trim();
+    if (sha == null) {
+      throw StandardsError(
+        'Cannot compare with $baseRef. Run: git fetch origin',
+      );
+    }
+    return sha;
+  }();
+
+  /// The content of [path] on the base branch, where this branch left it.
+  String? atBase(String path) => tryGit(['show', '$mergeBase:$path']);
+
+  /// Tracked files that exist, plus new files that git does not ignore.
+  late final List<String> files = [
+    for (final path in _nul([
+      'ls-files',
+      '-z',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+    ]).toSet())
+      if (FileSystemEntity.isFileSync('$root/$path')) path,
+  ];
+
+  /// New, changed and renamed files, with the path each had on the base.
+  /// Uncommitted work counts, so the checks are useful before a commit.
+  late final Map<String, String?> changed = () {
+    final result = <String, String?>{};
+    final parts = _nul(['diff', '--name-status', '-z', '-M', mergeBase]);
+    for (var i = 0; i < parts.length;) {
+      final status = parts[i++];
+      if (status.startsWith('R') || status.startsWith('C')) {
+        final from = parts[i++];
+        result[parts[i++]] = status.startsWith('R') ? from : null;
+      } else {
+        final path = parts[i++];
+        if (status != 'D') result[path] = status == 'A' ? null : path;
+      }
+    }
+    for (final path in _nul([
+      'ls-files',
+      '-z',
+      '--others',
+      '--exclude-standard',
+    ])) {
+      result[path] = null;
+    }
+    return result;
+  }();
+
+  /// 1-based numbers of the lines that are new or changed.
+  late final Map<String, Set<int>> changedLines = () {
+    final result = parseChangedLines(
+      git([
+        '-c', 'core.quotePath=false', //
+        'diff', '-U0', '-M', '--no-color', '--no-ext-diff',
+        '--src-prefix=a/', '--dst-prefix=b/', mergeBase,
+      ]),
+    );
+    for (final MapEntry(key: path, value: old) in changed.entries) {
+      if (old != null || result.containsKey(path)) continue;
+      if (!path.endsWith('.dart')) continue;
+      final count = const LineSplitter().convert(read(path) ?? '').length;
+      result[path] = {for (var i = 1; i <= count; i++) i};
+    }
+    return result;
+  }();
+
+  List<String> _nul(List<String> args) =>
+      git(args).split('\u0000').where((p) => p.isNotEmpty).toList();
+}
+
+Map<String, Set<int>> parseChangedLines(String diff) {
+  final hunk = RegExp(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@');
+  final result = <String, Set<int>>{};
+  var path = '';
+  var inHeader = true;
+  for (final line in const LineSplitter().convert(diff)) {
+    if (line.startsWith('diff --git ')) inHeader = true;
+    // A changed line can itself start with "+++ ", so only trust the header.
+    if (inHeader && line.startsWith('+++ ')) {
+      path = line.startsWith('+++ b/')
+          ? line.substring(6).replaceFirst(RegExp(r'\t$'), '')
+          : '';
+    }
+    final match = hunk.firstMatch(line);
+    if (match == null) continue;
+    inHeader = false;
+    if (path.isEmpty) continue;
+    final start = int.parse(match[1]!);
+    final count = int.parse(match[2] ?? '1');
+    result.putIfAbsent(path, () => {}).addAll([
+      for (var i = 0; i < count; i++) start + i,
+    ]);
+  }
+  return result;
+}
