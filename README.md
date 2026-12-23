@@ -67,7 +67,7 @@ macOS or Linux, Flutter 3.47 or newer, git, and the GitHub command line tool (`g
 
 If preflight fails for a reason that was there before, run
 `tool/pr.sh --allow-failing`. It pushes the branch and opens a pull request
-that says "do not merge" at the top.
+that says "do not merge" at the top. It refuses a branch that adds a secret.
 
 Everyone who works in the repository runs `tool/standards.sh hooks` once. It
 blocks a commit message or a push that breaks the rules, in that clone. It
@@ -106,7 +106,7 @@ Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
 | Size | Split the pull request, see section 9 of the rules |
 | Names, Commit messages | See sections 8 and 10. Before a push, `git commit --amend` or `git rebase` changes a message |
 | Case-colliding paths | Rename one of the files |
-| Secret scan | Remove the secret and replace it at its source: it stays in the git history. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
+| Secret scan | Remove the secret and replace it at its source: it stays in the git history. When it says "in an earlier commit", rewrite that commit before you push. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
 | Translations | Add the key to every language file |
 | Flutter version | Install the version in `.flutter-version` |
 | Dependencies | Fix `flutter pub get` in a clean clone. Steps that need the packages do not run until then |

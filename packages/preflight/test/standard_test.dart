@@ -323,12 +323,27 @@ void main() {
     test('a failed report is enough for pr.sh, but not on the base', () {
       List<String> push([String ref = 'refs/heads/feature/x']) =>
           checkPush(repo, line(ref: ref), allowFailing: true);
-      report('# Preflight: FAILED\n- Commit: `$sha`');
+      const noSecrets =
+          '| Files match the commit | PASS | 0s | yes |\n'
+          '| Secret scan | PASS | 1s | yes |';
+      report('# Preflight: FAILED\n- Commit: `$sha`\n$noSecrets');
       expect(push(), isEmpty);
       expect(push('refs/heads/dev'), hasLength(1));
-      report('# Preflight: FAILED\n- Commit: `$sha`\n**uncommitted changes**');
+      report(
+        '# Preflight: FAILED\n- Commit: `$sha`\n**uncommitted changes**\n$noSecrets',
+      );
       expect(push(), hasLength(1));
-      report('# Preflight: FAILED\n- Commit: `abc`');
+      report('# Preflight: FAILED\n- Commit: `abc`\n$noSecrets');
+      expect(push(), hasLength(1));
+      report(
+        '# Preflight: FAILED\n- Commit: `$sha`\n'
+        '${noSecrets.replaceFirst('scan | PASS', 'scan | **FAIL**')}',
+      );
+      expect(push(), hasLength(1));
+      report(
+        '# Preflight: FAILED\n- Commit: `$sha`\n'
+        '${noSecrets.replaceFirst('commit | PASS', 'commit | **FAIL**')}',
+      );
       expect(push(), hasLength(1));
     });
 
