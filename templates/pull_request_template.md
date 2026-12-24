@@ -36,7 +36,7 @@ _Write here: every ID added, renamed or removed._
 
 ## Risk and rollback
 
-_Write here: what could break, who would notice, and how to undo it._
+_Write here: what could break, who would notice, and how to undo it. Name new packages (who maintains them, licence), new secrets and changed code owners._
 
 ## Devices tested
 

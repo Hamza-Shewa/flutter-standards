@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -573,6 +574,62 @@ void main() {
         );
       },
     );
+    group('pub.dev:', () {
+      Future<List<RiskFinding>> ask(void Function(HttpResponse) answer) async {
+        final server = await HttpServer.bind('localhost', 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) {
+          expect(request.uri.path, '/a');
+          answer(request.response);
+        });
+        return queryPubDev(
+          {'a': '1.0.0'},
+          url: 'http://localhost:${server.port}',
+          timeout: const Duration(seconds: 1),
+        );
+      }
+
+      test('a finding in the answer is returned', () async {
+        final found = await ask(
+          (r) => r
+            ..write('{"versions":[{"version":"1.0.0","retracted":true}]}')
+            ..close(),
+        );
+        expect(found.single.id, 'retracted:a');
+      });
+      test('an answer that stops halfway is an error', () async {
+        await expectLater(
+          ask((r) {
+            r.write('{"versions":');
+            unawaited(r.flush());
+          }),
+          throwsProblem,
+        );
+      });
+      test('JSON without versions is an error', () async {
+        await expectLater(
+          ask(
+            (r) => r
+              ..write('{}')
+              ..close(),
+          ),
+          throwsProblem,
+        );
+      });
+      test('no connection is an error', () async {
+        await expectLater(
+          queryPubDev({'a': '1.0.0'}, url: 'http://127.0.0.1:1'),
+          throwsProblem,
+        );
+      });
+    });
+    test('an incomplete answer of osv.dev is an error', () {
+      expect(() => parseOsv(['a'], '{}'), throwsProblem);
+      expect(
+        () => parseOsv(['a'], '{"results":[{"next_page_token":"x"}]}'),
+        throwsProblem,
+      );
+    });
     test('matches vulnerabilities to packages', () {
       final found = parseOsv([
         'a',
@@ -594,8 +651,9 @@ void main() {
     final risk = RiskFinding('discontinued:js', 'js', 'Old.');
     ({List<String> open, List<String> accepted}) judge(
       String? approvedBy,
-      String reviewBy,
-    ) => applyAcceptedRisks(
+      String reviewBy, {
+      String reason = 'Not used on phones.',
+    }) => applyAcceptedRisks(
       [risk],
       jsonEncode({
         'accepted': [
@@ -603,6 +661,7 @@ void main() {
             'id': 'discontinued:js',
             'approvedBy': approvedBy,
             'reviewBy': reviewBy,
+            'reason': reason,
           },
         ],
       }),
@@ -616,6 +675,7 @@ void main() {
     test('no approval, or a pending one, does not count', () {
       expect(judge('PENDING', '2027-12-31').open, hasLength(1));
       expect(judge(null, '2027-12-31').open, hasLength(1));
+      expect(judge('A. Person', '2027-12-31', reason: ' ').open, hasLength(1));
       expect(applyAcceptedRisks([risk], null, DateTime(2027)).open, [
         contains('discontinued:js'),
       ]);

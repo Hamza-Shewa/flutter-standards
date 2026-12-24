@@ -44,7 +44,7 @@ case "\$1 \$2" in
 "analyze "*) if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"; else cat "\$ANSWERS/analyze.json"; fi ;;
 "format "*) cat "\$ANSWERS/format" ;;
 "run build_runner") sh "\$ANSWERS/build" ;;
-"pub deps") echo '{"packages":[]}' ;;
+"pub deps") cat "\$ANSWERS/deps.json" ;;
 "pub get") ;;
 *) exec '${Platform.resolvedExecutable}' "\$@" ;;
 esac''');
@@ -59,6 +59,7 @@ esac''');
     answer('canary.json', _analysis([('lib/canary.dart', 'money_as_double')]));
     answer('analyze.json', _analysis([]));
     answer('format', '');
+    answer('deps.json', '{"packages":[]}');
     answer('build', '');
     tests([('test/a_test.dart', 'adds', 'success')]);
     answer('lcov', 'SF:lib/a.dart\nDA:1,1\nend_of_record\n');
@@ -129,7 +130,7 @@ esac''');
           'testID': i,
           'result': result,
           'skipped': false,
-          'hidden': false,
+          'hidden': name.startsWith('loading ') && result == 'success',
         },
       ],
       {'type': 'done', 'success': tests.every((t) => t.$3 == 'success')},
@@ -156,20 +157,24 @@ esac''');
   void issues(List<(String, String)> issues) =>
       answer('analyze.json', _analysis(issues));
 
-  ProcessResult run(String tool, [List<String> args = const []]) =>
-      Process.runSync(
-        '${app.root}/tool/$tool.sh',
-        args,
-        workingDirectory: app.root,
-        environment: {
-          'PATH': '${tools.root}/bin:${Platform.environment['PATH']}',
-          'ANSWERS': '${tools.root}/answers',
-          'XDG_CACHE_HOME': '${tools.root}/cache',
-          'GIT_CONFIG_GLOBAL': '/dev/null',
-          'GIT_CONFIG_SYSTEM': '/dev/null',
-          'GITHUB_HEAD_REF': '',
-        },
-      );
+  ProcessResult run(
+    String tool, [
+    List<String> args = const [],
+    Map<String, String> environment = const {},
+  ]) => Process.runSync(
+    '${app.root}/tool/$tool.sh',
+    args,
+    workingDirectory: app.root,
+    environment: {
+      'PATH': '${tools.root}/bin:${Platform.environment['PATH']}',
+      'ANSWERS': '${tools.root}/answers',
+      'XDG_CACHE_HOME': '${tools.root}/cache',
+      'GIT_CONFIG_GLOBAL': '/dev/null',
+      'GIT_CONFIG_SYSTEM': '/dev/null',
+      'GITHUB_HEAD_REF': '',
+      ...environment,
+    },
+  );
 
   /// Runs preflight and returns the steps that did not pass.
   List<String> preflight() {
@@ -237,7 +242,10 @@ void main() {
 
   test('an analyzer error is old only in a listed test that does not load', () {
     const path = 'test/old_test.dart';
-    project.issues([(path, 'undefined_function')]);
+    void run({required bool loads}) => project.tests([
+      ('test/a_test.dart', 'adds', 'success'),
+      (path, 'loading $path', loads ? 'success' : 'failure'),
+    ]);
     List<String> preflight(String known) {
       app
         ..write(knownFailuresPath, known)
@@ -245,17 +253,73 @@ void main() {
       return project.preflight();
     }
 
+    run(loads: false);
+    project.issues([(path, 'undefined_function')]);
     // The step "Tests" fails because the entries are new.
     expect(preflight('$path::adds\n'), ['Analysis', 'Tests']);
     expect(project.log('analysis'), contains('error: $path:1'));
     expect(preflight('$path::loading $path\n'), ['Tests']);
-    expect(project.report, contains('1 errors in listed tests'));
+    expect(project.log('tests'), startsWith('added to'));
+    expect(project.log('tests'), isNot(contains('no test run failed')));
+    expect(project.report, contains('1 old errors in listed tests'));
+
     project.issues([
       (path, 'undefined_function'),
       ('lib/a.dart', 'undefined_function'),
     ]);
     expect(project.preflight(), ['Analysis', 'Tests']);
     expect(project.log('analysis'), isNot(contains(path)));
+
+    // Repaired: the entry must go, or it would hide the next break.
+    project.issues([]);
+    run(loads: true);
+    expect(project.preflight(), ['Tests']);
+    expect(project.log('tests'), contains('loads now, remove it'));
+    project.issues([(path, 'undefined_function')]);
+    expect(project.preflight(), ['Tests']);
+    expect(project.log('tests'), contains('no test run failed to load it'));
+  });
+
+  test('a listed file that is not a test cannot hide its errors', () {
+    const path = 'tool/release.dart';
+    // The base does not use the standard yet: every entry is accepted.
+    app
+      ..git(['checkout', '-q', 'dev'])
+      ..delete(pinPath)
+      ..commit('chore: start without the standard')
+      ..git(['push', '-q', 'origin', 'dev'])
+      ..git(['checkout', '-q', '-b', 'chore/adopt'])
+      ..write(pinPath, '${project.standard.sha}\n')
+      ..write(knownFailuresPath, '$path::loading $path\n')
+      ..commit('chore: adopt the standard');
+    project.issues([(path, 'undefined_function')]);
+    expect(project.preflight(), ['Tests']);
+    expect(project.log('tests'), contains('failed to load it: $path'));
+  });
+
+  group('the dependency audit', () {
+    const packages =
+        '{"packages":[{"name":"a","version":"1.0.0","source":"hosted"}]}';
+    // Nothing listens on port 1, so no request leaves this computer.
+    const offline = {'https_proxy': 'http://127.0.0.1:1'};
+
+    test('asks both services', () {
+      project.answer('deps.json', packages);
+      project.run('preflight', [], offline);
+      expect(project.log('dependency_audit'), contains('osv.dev could not'));
+      project.run('preflight', ['--skip-osv'], offline);
+      expect(project.log('dependency_audit'), contains('pub.dev could not'));
+    });
+
+    test('runs alone on a branch that preflight refuses', () {
+      app
+        ..git(['checkout', '-q', '-b', 'main'])
+        ..git(['remote', 'remove', 'origin']);
+      expect(project.run('standards', ['audit']).exitCode, 0);
+      expect(project.log('dependency_audit'), '0 packages, no findings\n');
+      project.answer('deps.json', packages);
+      expect(project.run('standards', ['audit'], offline).exitCode, 1);
+    });
   });
 
   /// [change] makes exactly the steps in [failed] fail, and the first one says

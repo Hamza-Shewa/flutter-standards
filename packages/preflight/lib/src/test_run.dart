@@ -5,7 +5,7 @@ import 'repo.dart';
 /// One run of `flutter test`, read from its JSON report. A test is named
 /// `<file>::<test name>`, as in `tool/preflight/known_failing_tests.txt`.
 class TestRun {
-  TestRun._(this.passed, this.failed, this.skipped);
+  TestRun._(this.passed, this.failed, this.skipped, this.loaded);
 
   /// Throws when the report cannot be trusted: the run stopped early, had no
   /// tests, or failed without naming a test. Passing tests of the file [loader]
@@ -67,8 +67,12 @@ class TestRun {
     final passed = <String>{};
     final failed = <String>{};
     final skipped = <String>{};
+    final loaded = <String>{};
     results.forEach((id, r) {
       final name = names[id] ?? '::';
+      if (r.hidden && r.result == 'success' && name.contains('::loading ')) {
+        loaded.add(name);
+      }
       if (r.result != 'success' || failedLate.contains(id)) {
         failed.add(name);
       } else if (r.skipped) {
@@ -83,12 +87,20 @@ class TestRun {
     if (!success && failed.isEmpty) {
       throw StandardsError('The test run failed without naming a test.');
     }
-    return TestRun._(passed.difference(failed), failed, skipped);
+    return TestRun._(
+      passed.difference(failed),
+      failed,
+      skipped,
+      loaded.difference(failed),
+    );
   }
 
   final Set<String> passed;
   final Set<String> failed;
   final Set<String> skipped;
+
+  /// `<file>::loading <file>` for every test file that loaded.
+  final Set<String> loaded;
 }
 
 /// One test name per line; lines that start with `#` are comments.

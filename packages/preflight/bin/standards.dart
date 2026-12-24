@@ -21,6 +21,7 @@ tool/standards.sh rules       Print the rules.
 tool/standards.sh skills [--install]
     List the skills that a coding agent needs, or install the missing ones.
 tool/standards.sh baseline    Record the old issues, or remove the fixed ones.
+tool/standards.sh audit       Check only the dependencies, on any branch.
 tool/standards.sh hooks       Check commit messages and pushes, in this clone.
 tool/standards.sh update      Move to the newest released version.
 tool/standards.sh setup [--kind app|ui_package|logic_package] [--base dev]
@@ -80,6 +81,8 @@ Future<int> _run(List<String> args) async {
         '$baselinePath: ${baseline.issueCount} old issues, '
         'coverage ${baseline.coverage ?? 'not recorded'}.',
       );
+    case 'audit':
+      return await Preflight(repo, standard).audit() ? 0 : 1;
     case 'pr':
       final pr = PullRequest(repo, standard);
       if (options['check'] case final number?) {
