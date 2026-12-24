@@ -44,7 +44,7 @@ case "\$1 \$2" in
 "analyze "*) if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"; else cat "\$ANSWERS/analyze.json"; fi ;;
 "format "*) cat "\$ANSWERS/format" ;;
 "run build_runner") sh "\$ANSWERS/build" ;;
-"pub outdated" | "pub deps") echo '{"packages":[]}' ;;
+"pub deps") echo '{"packages":[]}' ;;
 "pub get") ;;
 *) exec '${Platform.resolvedExecutable}' "\$@" ;;
 esac''');

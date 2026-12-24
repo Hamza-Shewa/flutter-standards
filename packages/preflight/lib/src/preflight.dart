@@ -691,14 +691,12 @@ class Preflight {
   }
 
   Future<String> _audit() async {
+    final packages = parseHostedPackages(
+      await _exec('dart', ['pub', 'deps', '--json']),
+    );
     final findings = [
-      ...parseOutdated(
-        await _exec('dart', ['pub', 'outdated', '--json', '--show-all']),
-      ),
-      if (!skipOsv)
-        ...await queryOsv(
-          parseHostedPackages(await _exec('dart', ['pub', 'deps', '--json'])),
-        ),
+      ...await queryPubDev(packages),
+      if (!skipOsv) ...await queryOsv(packages),
     ];
     final result = applyAcceptedRisks(
       findings,

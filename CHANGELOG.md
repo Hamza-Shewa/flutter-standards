@@ -2,6 +2,14 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.2
+
+To move to it: `tool/standards.sh update`.
+
+- The dependency audit asks pub.dev about the installed versions only. It no
+  longer fails when the branch of a git package has moved on. Security
+  advisories come from osv.dev alone, which has those of pub.dev too.
+
 ## v1.0.1
 
 Closes four gaps in the checks. To move to it: `tool/standards.sh update`.

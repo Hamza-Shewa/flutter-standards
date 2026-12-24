@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,29 +17,67 @@ class RiskFinding {
   String toString() => '$id ($package): $summary';
 }
 
-/// Reads `dart pub outdated --json --show-all`.
-List<RiskFinding> parseOutdated(String json) {
-  final findings = <RiskFinding>[];
-  final packages = (jsonDecode(json) as Map<String, dynamic>)['packages'];
-  for (final p in (packages as List).cast<Map<String, dynamic>>()) {
-    final name = p['package'] as String;
-    void add(String kind, String summary) =>
-        findings.add(RiskFinding('$kind:$name', name, summary));
-    if (p['isCurrentAffectedByAdvisory'] == true) {
-      add('advisory', 'pub.dev lists a security advisory for this version.');
-    }
-    if (p['isCurrentRetracted'] == true) {
-      add('retracted', 'The publisher withdrew this version.');
-    }
-    if (p['isDiscontinued'] == true) {
-      final next = p['replacedBy'];
-      add(
-        'discontinued',
-        'No longer maintained${next == null ? '' : '; replaced by $next'}.',
+/// Asks pub.dev whether the installed versions were withdrawn or are no longer
+/// maintained. `dart pub outdated` knows this too, but it also looks for
+/// upgrades, and fails when the branch of a git package has moved on.
+Future<List<RiskFinding>> queryPubDev(
+  Map<String, String> packages, {
+  String url = 'https://pub.dev/api/packages',
+}) async {
+  final client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 20)
+    ..maxConnectionsPerHost = 8;
+  Future<List<RiskFinding>> ask(String name, String version) async {
+    final request = await client.getUrl(Uri.parse('$url/$name'));
+    final response = await request.close().timeout(const Duration(minutes: 2));
+    final body = await utf8.decodeStream(response);
+    if (response.statusCode != 200) {
+      throw StandardsError(
+        'pub.dev answered ${response.statusCode} for $name.',
       );
     }
+    return parsePubDev(name, version, body);
   }
-  return findings;
+
+  try {
+    final found = await Future.wait([
+      for (final MapEntry(key: name, value: version) in packages.entries)
+        ask(name, version),
+    ]);
+    return found.expand((f) => f).toList();
+  } on IOException catch (e) {
+    throw StandardsError('pub.dev could not be reached: $e');
+  } on TimeoutException {
+    throw StandardsError('pub.dev did not answer in time.');
+  } finally {
+    client.close(force: true);
+  }
+}
+
+List<RiskFinding> parsePubDev(String name, String version, String json) {
+  final package = jsonDecode(json) as Map<String, dynamic>;
+  final current = (package['versions'] as List)
+      .cast<Map<String, dynamic>>()
+      .where((v) => v['version'] == version)
+      .firstOrNull;
+  if (current == null) {
+    throw StandardsError('pub.dev does not list $name $version.');
+  }
+  final next = package['replacedBy'];
+  return [
+    if (current['retracted'] == true)
+      RiskFinding(
+        'retracted:$name',
+        name,
+        'The publisher withdrew this version.',
+      ),
+    if (package['isDiscontinued'] == true)
+      RiskFinding(
+        'discontinued:$name',
+        name,
+        'No longer maintained${next == null ? '' : '; replaced by $next'}.',
+      ),
+  ];
 }
 
 /// Name and version of every resolved pub.dev package, from

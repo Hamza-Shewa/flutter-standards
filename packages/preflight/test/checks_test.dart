@@ -534,23 +534,23 @@ void main() {
   });
 
   group('dependency audit', () {
-    test('reports advisories, withdrawn and abandoned packages', () {
-      final found = parseOutdated(
-        jsonEncode({
-          'packages': [
-            {'package': 'fine'},
-            {'package': 'a', 'isCurrentAffectedByAdvisory': true},
-            {'package': 'b', 'isCurrentRetracted': true},
-            {'package': 'c', 'isDiscontinued': true, 'replacedBy': 'd'},
-          ],
-        }),
+    test('reports withdrawn and abandoned packages', () {
+      String answer({bool retracted = false, String more = ''}) =>
+          '{"versions":[{"version":"1.0.0"},{"version":"2.0.0"'
+          '${retracted ? ',"retracted":true' : ''}}]$more}';
+      List<String> ids(String version, String json) => [
+        for (final f in parsePubDev('a', version, json)) f.id,
+      ];
+      expect(ids('2.0.0', answer()), isEmpty);
+      expect(ids('2.0.0', answer(retracted: true)), ['retracted:a']);
+      expect(ids('1.0.0', answer(retracted: true)), isEmpty);
+      final old = answer(more: ',"isDiscontinued":true,"replacedBy":"d"');
+      expect(ids('1.0.0', old), ['discontinued:a']);
+      expect(
+        parsePubDev('a', '1.0.0', old).single.summary,
+        contains('replaced by d'),
       );
-      expect(found.map((f) => f.id), [
-        'advisory:a',
-        'retracted:b',
-        'discontinued:c',
-      ]);
-      expect(found.last.summary, contains('replaced by d'));
+      expect(() => ids('3.0.0', answer()), throwsProblem);
     });
     test(
       'an answer that is not a result is an error, not "no risks"',
@@ -560,9 +560,13 @@ void main() {
         server.listen((request) {
           request.response
             ..statusCode = 503
-            ..write('{"results":[{}]}')
+            ..write('{"results":[{}],"versions":[{"version":"1.0.0"}]}')
             ..close();
         });
+        await expectLater(
+          queryPubDev({'a': '1.0.0'}, url: 'http://localhost:${server.port}'),
+          throwsProblem,
+        );
         await expectLater(
           queryOsv({'a': '1.0.0'}, url: 'http://localhost:${server.port}'),
           throwsProblem,
