@@ -2,6 +2,21 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.3
+
+To move to it: `tool/standards.sh update`. The lint list has one more rule, so
+record the baseline again.
+
+- Analyzer errors in a listed test file pass only when the test run shows that
+  the file does not load. v1.0.2 let them pass in any listed file.
+- A listed file that loads again must leave `known_failing_tests.txt`.
+- `tool/standards.sh audit` checks only the dependencies, on any branch. Use it
+  in a weekly job.
+- The audit ends with an error when a service stops halfway, is silent, or
+  answers something unexpected. An accepted risk needs a reason.
+- New lint: `unnecessary_statements`.
+- The form asks for new packages, new secrets and changed code owners.
+
 ## v1.0.2
 
 To move to it: `tool/standards.sh update`.

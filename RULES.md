@@ -24,7 +24,7 @@ That list can only shrink.
 | Rule | How |
 |---|---|
 | `analysis_options.yaml` is the generated file, unchanged. There is no second one in a subfolder | Checked |
-| No analyzer errors, and no new lint issues. Errors in a test file that is listed in `known_failing_tests.txt` because it does not load are old | Checked |
+| No analyzer errors, and no new lint issues. Errors in a test file are old when `known_failing_tests.txt` lists it and it does not load | Checked |
 | Changed Dart files are formatted with `dart format` | Checked |
 | A new `// ignore:`, `// ignore_for_file:` or `// coverage:ignore-...` gives a reason: `// ignore: rule_name, because ...`. Rules that have a lint name in this document need a prefix: `// ignore: flutter_standards_rules/hardcoded_text, because ...` | Checked |
 | A feature keeps the folder layout its repository already uses | Review |

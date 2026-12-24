@@ -96,6 +96,7 @@ Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
 | `tool/standards.sh rules` | Prints the rules |
 | `tool/standards.sh skills` | Lists the skills that a coding agent needs |
 | `tool/standards.sh baseline` | Removes fixed issues from the baseline |
+| `tool/standards.sh audit` | Checks only the dependencies, on any branch. For a weekly job |
 
 ## When a step fails
 
@@ -130,11 +131,11 @@ report when a pull request changes it.
 lib/config.dart  sentry-dsn  # public by design
 ```
 
-`tool/security/accepted_risks.json`: who accepted a package risk, and until
+`tool/security/accepted_risks.json`: who accepted a package risk, why, and until
 when. `PENDING` is not a name.
 
 ```json
-{"accepted": [{"id": "GHSA-xxxx-xxxx-xxxx", "approvedBy": "Full name", "reviewBy": "2027-01-31"}]}
+{"accepted": [{"id": "GHSA-xxxx-xxxx-xxxx", "reason": "Not reachable, because ...", "approvedBy": "Full name", "reviewBy": "2027-01-31"}]}
 ```
 
 `tool/preflight/known_failing_tests.txt`: tests that failed before. The list
@@ -145,7 +146,8 @@ test/cards/limit_test.dart::refuses an amount above the limit
 ```
 
 A whole file that does not compile is listed as `<file>::loading <file>`. Its
-analyzer errors then count as old too.
+analyzer errors then count as old too. Remove the line when the file compiles
+again: preflight fails until you do.
 
 `standards.yaml` can name more skills for coding agents:
 
