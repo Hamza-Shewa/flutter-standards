@@ -2,6 +2,15 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.5
+
+To move to it: `tool/standards.sh update`. The lint list has two more rules, so
+record the baseline again.
+
+- New lints: `prefer_iterable_whereType` and
+  `prefer_for_elements_to_map_fromIterable`. They are part of `flutter_lints`
+  and were left out by mistake.
+
 ## v1.0.4
 
 To move to it: `tool/standards.sh update`.

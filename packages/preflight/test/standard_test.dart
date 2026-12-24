@@ -30,6 +30,32 @@ void main() {
   List<String> lock({String kind = 'app', String base = 'dev'}) =>
       checkLock(box.repo(kind: kind, base: base), standard);
 
+  test('the lint list has the rules with a capital letter in their name', () {
+    final list = File(
+      '../../templates/analysis_options.yaml',
+    ).readAsStringSync();
+    // Without the plugin, which needs a published version.
+    box
+      ..write('analysis_options.yaml', list.substring(list.indexOf('linter:')))
+      ..write(
+        'lib/a.dart',
+        'Iterable<Object> texts(List<Object> a) => a.where((e) => e is String);\n'
+            'Map<int, int> same(List<int> a) =>\n'
+            '    Map.fromIterable(a, key: (e) => e as int, value: (e) => 1);\n',
+      );
+    final result = Process.runSync(Platform.resolvedExecutable, [
+      'analyze',
+      '--format=json',
+      '${box.root}/lib',
+    ]);
+    // The analyzer reports the names in lower case.
+    expect(result.stdout, contains('"prefer_iterable_wheretype"'));
+    expect(
+      result.stdout,
+      contains('"prefer_for_elements_to_map_fromiterable"'),
+    );
+  });
+
   test('setup leaves a repository that passes, and is stable', () {
     expect(lock(), isEmpty);
     expect(setUp(box.repo(), standard, flutterVersion: '9.9.9'), isEmpty);
