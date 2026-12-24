@@ -44,7 +44,7 @@ case "\$1 \$2" in
 "analyze "*) if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"; else cat "\$ANSWERS/analyze.json"; fi ;;
 "format "*) cat "\$ANSWERS/format" ;;
 "run build_runner") sh "\$ANSWERS/build" ;;
-"pub outdated" | "pub deps") echo '{"packages":[]}' ;;
+"pub deps") echo '{"packages":[]}' ;;
 "pub get") ;;
 *) exec '${Platform.resolvedExecutable}' "\$@" ;;
 esac''');
@@ -142,7 +142,7 @@ esac''');
       for (final (path, code) in issues)
         {
           'code': code,
-          'severity': 'INFO',
+          'severity': code.startsWith('undefined_') ? 'ERROR' : 'INFO',
           'problemMessage': 'message',
           'location': {
             'file': '${app.root}/$path',
@@ -233,6 +233,29 @@ void main() {
     expect(project.facts['passed'], isTrue);
     expect(project.report, contains(app.git(['rev-parse', 'HEAD'])));
     expect(project.report, isNot(contains(Platform.localHostname)));
+  });
+
+  test('an analyzer error is old only in a listed test that does not load', () {
+    const path = 'test/old_test.dart';
+    project.issues([(path, 'undefined_function')]);
+    List<String> preflight(String known) {
+      app
+        ..write(knownFailuresPath, known)
+        ..commit('chore: list a test');
+      return project.preflight();
+    }
+
+    // The step "Tests" fails because the entries are new.
+    expect(preflight('$path::adds\n'), ['Analysis', 'Tests']);
+    expect(project.log('analysis'), contains('error: $path:1'));
+    expect(preflight('$path::loading $path\n'), ['Tests']);
+    expect(project.report, contains('1 errors in listed tests'));
+    project.issues([
+      (path, 'undefined_function'),
+      ('lib/a.dart', 'undefined_function'),
+    ]);
+    expect(project.preflight(), ['Analysis', 'Tests']);
+    expect(project.log('analysis'), isNot(contains(path)));
   });
 
   /// [change] makes exactly the steps in [failed] fail, and the first one says

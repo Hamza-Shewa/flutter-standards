@@ -144,6 +144,9 @@ can only shrink.
 test/cards/limit_test.dart::refuses an amount above the limit
 ```
 
+A whole file that does not compile is listed as `<file>::loading <file>`. Its
+analyzer errors then count as old too.
+
 `standards.yaml` can name more skills for coding agents:
 
 ```yaml
