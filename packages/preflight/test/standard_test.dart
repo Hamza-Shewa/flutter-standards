@@ -54,7 +54,7 @@ void main() {
       result.stdout,
       contains('"prefer_for_elements_to_map_fromiterable"'),
     );
-  });
+  }, tags: 'regression');
 
   test('setup leaves a repository that passes, and is stable', () {
     expect(lock(), isEmpty);
