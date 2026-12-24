@@ -2,6 +2,15 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.4
+
+To move to it: `tool/standards.sh update`.
+
+- "Generated code" starts from an empty build cache. The cache could hide an
+  outdated file that a checkout or a merge put back. The step takes about half a
+  minute longer.
+- `FLUTTER_TEST_CONCURRENCY` limits how many tests run at once.
+
 ## v1.0.3
 
 To move to it: `tool/standards.sh update`. The lint list has one more rule, so

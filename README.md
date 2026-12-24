@@ -111,10 +111,10 @@ Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
 | Translations | Add the key to every language file |
 | Flutter version | Install the version in `.flutter-version` |
 | Dependencies | Fix `flutter pub get` in a clean clone. Steps that need the packages do not run until then |
-| Generated code | Commit what `dart run build_runner build` changed |
+| Generated code | Run `dart run build_runner clean`, then `dart run build_runner build`, and commit what changed |
 | Formatting | Run `dart format` on the files that are listed |
 | Analysis | Fix the new issues. On a changed screen, fix the old text and semantic ID issues too |
-| Tests | Fix the code or the test. The list of known failures does not take new entries |
+| Tests | Fix the code or the test. The list of known failures does not take new entries. When the computer or container runs out of memory, set `FLUTTER_TEST_CONCURRENCY=2` |
 | Changed lines are tested | Test the lines that are listed |
 | Regression tests | Add a test tagged `regression` that fails without the fix |
 | Screens and goldens | Add a `testScreen` test, see [packages/ui_test](packages/ui_test) |
