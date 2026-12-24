@@ -623,10 +623,42 @@ void main() {
         );
       });
     });
-    test('an incomplete answer of osv.dev is an error', () {
-      expect(() => parseOsv(['a'], '{}'), throwsProblem);
+    test('an unexpected answer of osv.dev is an error', () {
+      for (final answer in [
+        '{}',
+        '{"results":[null]}',
+        '{"results":[{"next_page_token":"x"}]}',
+        '{"results":[{"error":"internal"}]}',
+      ]) {
+        expect(() => parseOsv(['a'], answer), throwsProblem, reason: answer);
+      }
+    });
+    test('a service that accepts the connection and is silent is an error', () {
+      // An encrypted connection waits for a greeting that never comes.
+      return Future.wait([
+        for (final ask in [queryOsv, queryPubDev])
+          () async {
+            final server = await ServerSocket.bind('127.0.0.1', 0);
+            addTearDown(server.close);
+            server.listen((_) {});
+            await expectLater(
+              ask(
+                {'a': '1.0.0'},
+                url: 'https://127.0.0.1:${server.port}',
+                timeout: const Duration(seconds: 1),
+              ),
+              throwsProblem,
+            );
+          }(),
+      ]);
+    }, timeout: const Timeout(Duration(seconds: 10)));
+    test('a flag of pub.dev that is not true or false is an error', () {
       expect(
-        () => parseOsv(['a'], '{"results":[{"next_page_token":"x"}]}'),
+        () => parsePubDev(
+          'a',
+          '1.0.0',
+          '{"isDiscontinued":"true","versions":[{"version":"1.0.0"}]}',
+        ),
         throwsProblem,
       );
     });

@@ -47,7 +47,14 @@ class Preflight {
   Future<bool> audit() async {
     Directory('${repo.root}/build/preflight').createSync(recursive: true);
     const packages = 'Dependencies (pub get)';
-    await _step(packages, _packages);
+    await _step(packages, () async {
+      final locked = repo.read('pubspec.lock');
+      await installPackages();
+      if (locked != null && repo.read('pubspec.lock') != locked) {
+        _fail(['pubspec.lock changed: commit the versions that are in use.']);
+      }
+      return 'installed';
+    });
     await _step('Dependency audit', _audit, after: packages);
     return _failed.isEmpty;
   }
@@ -166,7 +173,8 @@ class Preflight {
           '${lines.length} problem${lines.length == 1 ? '' : 's'}, see $log';
       result = '**FAIL**';
       _failed.add(name);
-    } on Exception catch (e) {
+    } catch (e) {
+      // An Error too, such as a wrong type in an answer: the report must exist.
       lines = const LineSplitter().convert('$e');
       details = 'see $log';
       result = '**FAIL**';
@@ -566,9 +574,11 @@ class Preflight {
       for (final name in added) 'added to $knownFailuresPath: $name',
       for (final path in _notLoading)
         if (!run.failed.contains('$path::loading $path'))
-          'has analyzer errors, but no test run failed to load it: $path',
+          'has analyzer errors, but no test run failed to load it: $path. '
+              'Fix it, or remove its @Skip',
       for (final name in known.intersection(run.loaded))
-        'loads now, remove it from $knownFailuresPath: $name',
+        if (!_notLoading.any((path) => name.startsWith('$path::')))
+          'loads now, remove it from $knownFailuresPath: $name',
     ];
     if (problems.isNotEmpty) _fail(problems);
     // Not a failure: a listed test may pass only sometimes.

@@ -12,8 +12,8 @@ record the baseline again.
 - A listed file that loads again must leave `known_failing_tests.txt`.
 - `tool/standards.sh audit` checks only the dependencies, on any branch. Use it
   in a weekly job.
-- The audit ends with an error when a service stops halfway or answers
-  something unexpected. An accepted risk needs a reason.
+- The audit ends with an error when a service stops halfway, is silent, or
+  answers something unexpected. An accepted risk needs a reason.
 - New lint: `unnecessary_statements`.
 - The form asks for new packages, new secrets and changed code owners.
 

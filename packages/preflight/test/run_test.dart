@@ -30,7 +30,9 @@ class Project {
     _tool('flutter', r'''
 case "$1" in
 --version) cat "$ANSWERS/flutter.json" ;;
-pub) [ ! -f "$ANSWERS/pub_fails" ] || { echo "no such package" >&2; exit 1; } ;;
+pub)
+  [ ! -f "$ANSWERS/pub_fails" ] || { echo "no such package" >&2; exit 1; }
+  [ ! -f "$ANSWERS/new_lock" ] || cp "$ANSWERS/new_lock" pubspec.lock ;;
 test)
   for arg in "$@"; do
     case "$arg" in
@@ -278,6 +280,7 @@ void main() {
     project.issues([(path, 'undefined_function')]);
     expect(project.preflight(), ['Tests']);
     expect(project.log('tests'), contains('no test run failed to load it'));
+    expect(project.log('tests'), isNot(contains('loads now')));
   });
 
   test('a listed file that is not a test cannot hide its errors', () {
@@ -319,6 +322,21 @@ void main() {
       expect(project.log('dependency_audit'), '0 packages, no findings\n');
       project.answer('deps.json', packages);
       expect(project.run('standards', ['audit'], offline).exitCode, 1);
+    });
+
+    test('stops when the installed versions are not the committed ones', () {
+      app.write('pubspec.lock', 'http: 0.13.0\n');
+      project.answer('new_lock', 'http: 1.6.0\n');
+      expect(project.run('standards', ['audit']).exitCode, 1);
+      expect(
+        project.log('dependencies_pub_get_'),
+        startsWith('pubspec.lock changed'),
+      );
+    });
+
+    test('an answer of the wrong type still leaves a report', () {
+      project.answer('deps.json', '{"packages":[null]}');
+      expect(project.preflight(), ['Dependency audit']);
     });
   });
 

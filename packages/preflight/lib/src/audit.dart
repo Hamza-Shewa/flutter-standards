@@ -67,6 +67,9 @@ List<RiskFinding> parsePubDev(String name, String version, String json) {
   if (current == null) {
     throw StandardsError('pub.dev does not list $name $version.');
   }
+  if (current['retracted'] is! bool? || package['isDiscontinued'] is! bool?) {
+    throw StandardsError('pub.dev gave an unexpected answer for $name.');
+  }
   final next = package['replacedBy'];
   return [
     if (current['retracted'] == true)
@@ -101,7 +104,7 @@ Future<List<RiskFinding>> queryOsv(
 }) async {
   if (packages.isEmpty) return [];
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
-  try {
+  Future<List<RiskFinding>> ask() async {
     final request = await client.postUrl(Uri.parse(url));
     request.headers.contentType = ContentType.json;
     request.write(
@@ -115,12 +118,16 @@ Future<List<RiskFinding>> queryOsv(
         ],
       }),
     );
-    final response = await request.close().timeout(timeout);
-    final body = await utf8.decodeStream(response).timeout(timeout);
+    final response = await request.close();
+    final body = await utf8.decodeStream(response);
     if (response.statusCode != 200) {
       throw StandardsError('osv.dev answered ${response.statusCode}.');
     }
     return parseOsv(packages.keys.toList(), body);
+  }
+
+  try {
+    return await ask().timeout(timeout);
   } on IOException catch (e) {
     throw StandardsError('osv.dev could not be reached: $e');
   } on TimeoutException {
@@ -136,14 +143,18 @@ List<RiskFinding> parseOsv(List<String> packages, String json) {
     throw StandardsError('osv.dev gave no results.');
   }
   final results = answer['results'] as List;
-  // More than one page for one package: never seen, so not followed.
-  if (json.contains('"next_page_token"')) {
-    throw StandardsError('osv.dev did not send all vulnerabilities.');
-  }
   if (results.length != packages.length) {
     throw StandardsError(
       'osv.dev answered for ${results.length} of ${packages.length} packages.',
     );
+  }
+  for (final (i, r) in results.indexed) {
+    // Such as an error, or a second page: never seen, so not followed.
+    if (r is! Map || r.keys.any((k) => k != 'vulns')) {
+      throw StandardsError(
+        'osv.dev gave an unexpected answer for ${packages[i]}.',
+      );
+    }
   }
   return [
     for (final (i, r) in results.cast<Map<String, dynamic>>().indexed)
