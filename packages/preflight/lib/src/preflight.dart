@@ -450,19 +450,29 @@ class Preflight {
       );
     }
     final fresh = newIssues(_issues, baseline);
+    final known = parseKnownFailures(repo.read(knownFailuresPath));
+    // A listed test file that does not load is the same problem.
+    final errors = _issues.where((i) => i.isError).toSet();
+    final oldErrors = errors
+        .where((i) => known.contains('${i.path}::loading ${i.path}'))
+        .toSet();
     final problems = {
-      for (final i in _issues.where((i) => i.isError)) 'error: $i',
+      for (final i in errors.difference(oldErrors)) 'error: $i',
       for (final i in fresh) 'new: $i',
       if (repo.config!.hasUi)
         for (final i in screenIssues(_issues, ChangedScreens.of(repo).files))
           if (!fresh.contains(i)) 'on a changed screen: $i',
     };
-    final old = _issues.where((i) => !i.isError).length;
+    final old = _issues.length - errors.length;
     facts['analysis'] =
-        '${_issues.length - old} errors, ${fresh.length} new issues, '
+        '${errors.length} errors, ${fresh.length} new issues, '
         '$old in total (baseline ${baseline.issueCount})';
     if (problems.isNotEmpty) _fail(problems.toList());
-    return '0 errors, 0 new, $old old issues';
+    return [
+      '0 errors, 0 new, $old old issues',
+      if (oldErrors.isNotEmpty)
+        '${oldErrors.length} errors in listed tests that do not load',
+    ].join(', ');
   }
 
   Future<List<Issue>> analyze() async => parseAnalysis(

@@ -9,6 +9,9 @@ To move to it: `tool/standards.sh update`.
 - The dependency audit asks pub.dev about the installed versions only. It no
   longer fails when the branch of a git package has moved on. Security
   advisories come from osv.dev alone, which has those of pub.dev too.
+- Analyzer errors in a test file count as old when the file is listed in
+  `known_failing_tests.txt` because it does not load. The list still cannot
+  grow without the owner's approval.
 
 ## v1.0.1
 
