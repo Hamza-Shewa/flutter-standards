@@ -34,6 +34,7 @@ pub)
   [ ! -f "$ANSWERS/pub_fails" ] || { echo "no such package" >&2; exit 1; }
   [ ! -f "$ANSWERS/new_lock" ] || cp "$ANSWERS/new_lock" pubspec.lock ;;
 test)
+  echo "$*" >"$ANSWERS/test.log"
   for arg in "$@"; do
     case "$arg" in
     --file-reporter=json:*) cp "$ANSWERS/tests.json" "${arg#*json:}" ;;
@@ -71,7 +72,7 @@ esac''');
         'pubspec.yaml',
         'name: app\ndev_dependencies:\n  build_runner: any\n  flutter_test:\n    sdk: flutter\n',
       )
-      ..write('.gitignore', 'build/\nsecret.dart\n')
+      ..write('.gitignore', '.dart_tool/\nbuild/\nsecret.dart\n')
       ..write('standards.yaml', 'kind: logic_package\nbase: dev\n')
       ..write('lib/a.dart', 'int one() => 1;\n')
       ..write('lib/a.g.dart', '// GENERATED\n')
@@ -178,9 +179,12 @@ esac''');
     },
   );
 
+  String get testArguments =>
+      File('${tools.root}/answers/test.log').readAsStringSync();
+
   /// Runs preflight and returns the steps that did not pass.
-  List<String> preflight() {
-    final result = run('preflight');
+  List<String> preflight([Map<String, String> environment = const {}]) {
+    final result = run('preflight', const [], environment);
     final report = app.repo().read(reportPath);
     if (report == null) fail('No report: ${result.stdout}${result.stderr}');
     final failed = [
@@ -469,6 +473,18 @@ void main() {
       'lib/a.g.dart was not up to date',
     );
     fails(
+      'generated code that the build cache takes for up to date',
+      () {
+        app.write('.dart_tool/build/graph', '');
+        project.answer(
+          'build',
+          '[ -f .dart_tool/build/graph ] || echo "// GENERATED 2" >lib/a.g.dart',
+        );
+      },
+      ['Generated code'],
+      'lib/a.g.dart was not up to date',
+    );
+    fails(
       'another Flutter version',
       () => project.answer('flutter.json', '{"frameworkVersion":"3.1.0"}'),
       ['Flutter version'],
@@ -516,6 +532,13 @@ void main() {
         ..write('test/a_test.dart', "@Tags(['regression'])\nlibrary;\n// 2\n")
         ..commit('fix: count from two\n\nThe server counts from two.');
       expect(project.preflight(), isEmpty);
+    });
+
+    test('runs as many tests at once as the environment says', () {
+      expect(project.preflight({'FLUTTER_TEST_CONCURRENCY': '4'}), isEmpty);
+      expect(project.testArguments, contains('--concurrency=4 '));
+      expect(project.preflight({'FLUTTER_TEST_CONCURRENCY': ''}), isEmpty);
+      expect(project.testArguments, isNot(contains('--concurrency')));
     });
 
     test('uncommitted files do not prove the commit', () {

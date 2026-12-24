@@ -400,6 +400,9 @@ class Preflight {
     for (final path in removed.keys) {
       repo.file(path).deleteSync();
     }
+    // The cache skips an old output that a checkout or a merge put back.
+    final cache = Directory('${repo.root}/.dart_tool/build');
+    if (cache.existsSync()) cache.deleteSync(recursive: true);
     try {
       await _exec('dart', [
         'run',
@@ -628,8 +631,11 @@ class Preflight {
     for (final old in [json, lcov]) {
       if (repo.file(old).existsSync()) repo.file(old).deleteSync();
     }
+    // A container with little memory needs a limit.
+    final concurrency = Platform.environment['FLUTTER_TEST_CONCURRENCY'] ?? '';
     final output = await _exec('flutter', [
       'test',
+      if (concurrency.isNotEmpty) '--concurrency=$concurrency',
       '--coverage',
       '--coverage-path=$lcov',
       '--file-reporter=json:$json',
