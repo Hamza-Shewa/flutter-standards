@@ -56,6 +56,7 @@ echo "$*" >>"$ANSWERS/gh.log"
 case "$1 $2" in
 "repo view") echo owner/name ;;
 "pr view") cat "$ANSWERS/pr.json" ;;
+"pr list") [ ! -f "$ANSWERS/open" ] || cat "$ANSWERS/open" ;;
 "pr create") echo https://example.com/1 ;;
 esac''');
     answer('flutter.json', '{"frameworkVersion":"3.47.5"}');
@@ -767,10 +768,10 @@ void main() {
     void push() => app.git(['push', '-q', 'origin', branch]);
 
     /// Answers every question that the tool left open.
-    void fillIn() {
+    void fillIn([String name = 'chore_try-it']) {
       var count = 0;
-      draft().writeAsStringSync(
-        draft()
+      draft(name).writeAsStringSync(
+        draft(name)
             .readAsStringSync()
             .replaceFirst('- [ ] Build', '- [x] Build')
             .replaceAllMapped(
@@ -793,7 +794,7 @@ void main() {
       expect(result.exitCode, 0, reason: '${result.stderr}');
       expect(
         project.ghLog,
-        contains('pr create --base dev --head chore/try-it'),
+        contains('pr create --head chore/try-it --base dev'),
       );
     });
 
@@ -922,6 +923,13 @@ void main() {
       expect(pr().stderr, contains('This is the base branch'));
     });
 
+    test('main as the base branch needs no --promote', () {
+      app.write('standards.yaml', 'kind: logic_package\nbase: main\n');
+      project.remote.git(['update-ref', '-d', 'refs/heads/dev']);
+      expect(pr(['--promote']).stderr, contains('leave out --promote'));
+      expect(pr().stderr, contains('There is no preflight report'));
+    });
+
     test('--check reads the title and the form', () {
       project.preflight();
       pr();
@@ -939,6 +947,217 @@ void main() {
       expect(pr(['--check', '1']).stdout, contains('The form is complete'));
       online('My changes');
       expect(pr(['--check', '1']).stderr, startsWith('Title: '));
+    });
+
+    group('main takes the files of dev:', () {
+      const refused = 'Only the exact files of origin/dev can go into main';
+
+      /// `main` has old commits that no rule allows, and files that dev dropped.
+      t.setUp(() {
+        app
+          ..git(['push', '-q', 'origin', 'HEAD:dev'])
+          ..git(['checkout', '-q', '-b', 'old', 'dev'])
+          ..write('lib/Old Page.dart', 'int old()=>1;\n' * 700)
+          ..commit('Old work.')
+          ..write('lib/a.dart', 'int one() => 3;\n')
+          ..commit('fix: count from three')
+          ..git(['push', '-q', 'origin', 'HEAD:main'])
+          ..git(['fetch', '-q', 'origin'])
+          ..git(['checkout', '-q', '-b', 'release/dev-to-main', 'origin/dev'])
+          ..git([
+            'merge',
+            '-q',
+            '-s',
+            'ours',
+            '-m',
+            'Join main',
+            'origin/main',
+          ]);
+        branch = 'release/dev-to-main';
+      });
+
+      ProcessResult promote() =>
+          pr(['--promote', '--title', 'chore: release dev to main']);
+      void online() => project.answer(
+        'pr.json',
+        jsonEncode({
+          'title': 'chore: release dev to main',
+          'body': draft('release_dev-to-main').readAsStringSync(),
+          'headRefOid': app.git(['rev-parse', 'HEAD']),
+          'baseRefName': 'main',
+        }),
+      );
+
+      test('a full join passes every step and opens into main', () {
+        expect(project.preflight(), isEmpty);
+        expect(project.report, contains('| Commit messages | PASS |'));
+        expect(project.report, contains('| 0 commits |'));
+        push();
+        promote();
+        fillIn('release_dev-to-main');
+        final result = promote();
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        expect(
+          project.ghLog,
+          contains('pr create --head release/dev-to-main --base main'),
+        );
+        online();
+        expect(pr(['--check', '1']).stdout, contains('The form is complete'));
+      });
+
+      test('a join with one more changed file is refused', () {
+        app
+          ..write('README.md', 'One more\n')
+          ..commit('docs: change the readme');
+        expect(project.preflight(), isEmpty);
+        push();
+        expect(promote().stderr, contains(refused));
+
+        // Nor as an update of a pull request that was open already.
+        const title = ['--title', 'chore: release dev to main'];
+        pr(title);
+        fillIn('release_dev-to-main');
+        project.answer('open', '1 main\n');
+        expect(pr(title).stderr, contains('--promote'));
+        expect(project.ghLog, isNot(contains('pr create')));
+        expect(project.ghLog, isNot(contains('pr edit')));
+      });
+
+      test('--check reads the commit of the pull request, not this one', () {
+        app
+          ..write('README.md', 'One more\n')
+          ..commit('docs: change the readme');
+        expect(project.preflight(), isEmpty);
+        push();
+        pr(['--title', 'chore: release dev to main']);
+        fillIn('release_dev-to-main');
+        online();
+        app.git(['checkout', '-q', 'origin/dev']);
+        expect(pr(['--check', '1']).stderr, contains(refused));
+      });
+
+      test('a new commit with a bad message still fails', () {
+        app
+          ..commit('More work.')
+          // The server decides what is on main, not this clone.
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        expect(project.preflight(), ['Commit messages']);
+      });
+
+      test('main is read from the server when this clone is behind', () {
+        app.git(['update-ref', 'refs/remotes/origin/main', 'origin/dev']);
+        expect(project.preflight(), isEmpty);
+        expect(project.report, contains('| 0 commits |'));
+      });
+
+      /// Both ways into `main`: a new pull request, and one that is open.
+      void expectRefused(String reason) {
+        const title = ['--title', 'chore: release dev to main'];
+        expect(project.preflight(), isEmpty);
+        push();
+        pr(title);
+        fillIn('release_dev-to-main');
+        online();
+        expect(pr(['--check', '1']).stderr, contains(reason));
+        expect(promote().stderr, contains(reason));
+        expect(project.ghLog, isNot(contains('--base main --title')));
+      }
+
+      void useBase(String base) =>
+          app.write('standards.yaml', 'kind: logic_package\nbase: $base\n');
+
+      test('a branch cannot name another base to bring its own files', () {
+        useBase('dev2');
+        app
+          ..write('README.md', 'Not reviewed\n')
+          ..commit('chore: tidy the settings')
+          ..git(['push', '-q', 'origin', 'HEAD:dev2']);
+        expectRefused(refused);
+      });
+
+      test('nor name main itself as the base', () {
+        // Here main does not have the standard yet, so any base may be set.
+        app
+          ..git(['checkout', '-q', '-b', 'older', 'origin/dev'])
+          ..delete('.standards-version')
+          ..commit('chore: before the standard')
+          ..git(['push', '-q', '-f', 'origin', 'HEAD:main'])
+          ..git(['checkout', '-q', branch])
+          ..git(['reset', '-q', '--hard', 'older'])
+          ..git(['checkout', '-q', 'origin/dev', '--', '.standards-version']);
+        useBase('main');
+        app
+          ..write('README.md', 'Not reviewed\n')
+          ..commit('chore: tidy the settings');
+        expect(project.preflight(), isEmpty);
+        push();
+        const title = ['--title', 'chore: release dev to main'];
+        expect(pr(title).stderr, contains(refused));
+        expect(promote().stderr, contains(refused));
+        draft('release_dev-to-main')
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync(project.report);
+        online();
+        expect(pr(['--check', '1']).stderr, contains(refused));
+        expect(project.ghLog, isNot(contains('pr create')));
+      });
+
+      test(
+        'the report must compare with dev, also when dev says otherwise',
+        () {
+          useBase('dev2');
+          app
+            ..commit('chore: name another base')
+            ..git(['push', '-q', 'origin', 'HEAD:dev', 'HEAD:dev2']);
+          expectRefused('Preflight: it did not compare with dev.');
+        },
+      );
+
+      test('a branch that does not contain main is refused', () {
+        app.git(['reset', '-q', '--hard', 'origin/dev']);
+        expectRefused('does not contain origin/main');
+      });
+
+      test('the server decides what dev is, in every kind of clone', () {
+        app
+          ..write('README.md', 'One more\n')
+          ..commit('docs: change the readme');
+        expect(project.preflight(), isEmpty);
+        push();
+        app
+          ..git([
+            'config', 'remote.origin.fetch', //
+            '+refs/heads/main:refs/remotes/origin/main',
+          ])
+          ..git(['update-ref', 'refs/remotes/origin/dev', 'HEAD']);
+        expect(promote().stderr, contains(refused));
+      });
+
+      test('the server decides what main is, in every kind of clone', () {
+        app.git(['reset', '-q', '--hard', 'origin/dev']);
+        expect(project.preflight(), isEmpty);
+        push();
+        app
+          ..git([
+            'config', 'remote.origin.fetch', //
+            '+refs/heads/dev:refs/remotes/origin/dev',
+          ])
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        expect(promote().stderr, contains('does not contain origin/main'));
+      });
+
+      test('a join is refused when dev moved on', () {
+        expect(project.preflight(), isEmpty);
+        push();
+        app.git(['checkout', '-q', '-b', 'chore/next', 'origin/dev']);
+        app
+          ..write('README.md', 'Next\n')
+          ..commit('docs: change the readme')
+          // Straight to the server, so that this clone does not know of it.
+          ..git(['push', '-q', project.remote.root, 'HEAD:dev'])
+          ..git(['checkout', '-q', branch]);
+        expect(promote().stderr, contains(refused));
+      });
     });
   });
 }

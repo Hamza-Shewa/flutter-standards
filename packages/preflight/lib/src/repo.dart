@@ -181,6 +181,26 @@ class Repo {
     return sha;
   }();
 
+  /// What `git log` reads to list the new commits of this branch. Those that
+  /// `main` has on the server are not new: a branch that joins `main` into the
+  /// base brings them along. This asks the server, because anything can move the
+  /// `origin/main` of a clone. Without an answer, every commit is new.
+  late final List<String> newCommits = [
+    '$mergeBase..HEAD',
+    if (config!.base != 'main' && tryGit(fetchOf('main')) != null)
+      '^${serverRef('main')}',
+  ];
+
+  /// In full, because a tag or a branch can be called `origin/main` too.
+  static String serverRef(String branch) => 'refs/remotes/origin/$branch';
+
+  /// Brings [serverRef] up to date. With both names, because the server can have
+  /// a tag called [branch], and a clone may follow another branch only.
+  static List<String> fetchOf(String branch) => [
+    'fetch', '--quiet', 'origin', //
+    '+refs/heads/$branch:${serverRef(branch)}',
+  ];
+
   /// The content of [path] on the base branch, where this branch left it.
   String? atBase(String path) => tryGit(['show', '$mergeBase:$path']);
 

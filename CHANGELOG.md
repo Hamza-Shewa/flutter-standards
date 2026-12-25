@@ -2,6 +2,21 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.6
+
+To move to it: `tool/standards.sh update`.
+
+- `tool/pr.sh --promote` opens a pull request that brings `dev` into `main`. It
+  accepts only a branch that contains `main` and has the exact files of `dev`,
+  whatever the branch says in its own `standards.yaml`. `--check` asks for the
+  same. See "Bring dev into main" in the README.
+- When the `dev` of the server has another base than `main`, a branch that sets
+  `base: main` cannot go into `main` either.
+- "Commit messages" skips commits that `main` has on the server already, so that
+  a branch can join `main` into the base branch. New commits and the join itself
+  are still checked. Without `main` on the server, offline, or with `main` as
+  the base, every commit is checked as before.
+
 ## v1.0.5
 
 To move to it: `tool/standards.sh update`. The lint list has two more rules, so

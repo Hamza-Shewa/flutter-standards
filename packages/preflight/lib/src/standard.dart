@@ -130,8 +130,8 @@ List<String> checkLock(Repo repo, Standard standard) {
 }
 
 /// Settings that would switch checks off. A new `base` also changes what this
-/// compares with; `tool/pr.sh` therefore checks the real target of the pull
-/// request against the report.
+/// compares with; `tool/pr.sh` therefore checks that the report compared with
+/// the real target of the pull request, or with `dev` when that goes into `main`.
 List<String> _configChanges(Repo repo) {
   final text = repo.atBase('standards.yaml');
   if (text == null) return [];

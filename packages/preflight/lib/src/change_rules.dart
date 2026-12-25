@@ -193,12 +193,12 @@ List<String> checkMessage(String message) {
   ];
 }
 
-/// Every commit of this branch that breaks the rules. A merge has no message of
-/// its own, so it only must not name a tool.
+/// Every new commit of this branch that breaks the rules. A merge has no message
+/// of its own, so it only must not name a tool.
 List<String> checkCommits(Repo repo) {
   final log = repo.git([
     'log', '-z', '--format=%h %p%n%an <%ae>%n%cn <%ce>%n%B', //
-    '${repo.mergeBase}..HEAD',
+    ...repo.newCommits,
   ]);
   return [
     for (final entry in log.split('\u0000'))

@@ -194,6 +194,87 @@ void main() {
       expect(problems.single, contains('"side is bad"'));
     });
 
+    test('skips the commits of main, but not new ones or the join', () {
+      final box = Sandbox();
+      final server = Sandbox();
+      final base = box.commit();
+      box
+        ..git(['remote', 'add', 'origin', server.root])
+        ..git(['checkout', '-q', '--orphan', 'old'])
+        ..commit('Old work.');
+      final main = box.git(['rev-parse', 'HEAD']);
+      box
+        ..git(['checkout', '-q', 'dev'])
+        ..commit('new and bad')
+        ..git([
+          'merge', '-q', '-s', 'ours', '--allow-unrelated-histories', //
+          '-m', 'Join main\n\nGenerated with Codex', main,
+        ]);
+      List<String> problems() => checkCommits(box.repo(base: base));
+      final fresh = [contains('do not credit'), contains('"new and bad"')];
+
+      // Without main on the server, every commit counts.
+      expect(problems(), hasLength(greaterThan(2)));
+      // A tag or a branch with that name is not the main of the server.
+      box
+        ..git(['tag', 'origin/main'])
+        ..git(['branch', 'origin/main']);
+      expect(problems(), hasLength(greaterThan(2)));
+      box.git(['push', '-q', server.root, '$main:refs/heads/main']);
+      expect(problems(), unorderedEquals(fresh));
+    });
+
+    group('a new commit is not hidden by a local main,', () {
+      late Sandbox box;
+      late Sandbox server;
+      late String base;
+      setUp(() {
+        box = Sandbox();
+        server = Sandbox();
+        base = box.commit();
+        box
+          ..git(['remote', 'add', 'origin', server.root])
+          ..git(['push', '-q', 'origin', 'HEAD:refs/heads/main'])
+          ..git(['fetch', '-q', 'origin'])
+          ..commit('new and bad')
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      });
+      void isFound() => expect(checkCommits(box.repo(base: base)), [
+        contains('"new and bad"'),
+      ]);
+
+      test('with the server there', isFound);
+
+      test('offline', () {
+        box.git(['remote', 'set-url', 'origin', '${server.root}/gone']);
+        isFound();
+      });
+
+      test('in a clone that follows one branch', () {
+        const follows = '+refs/heads/dev:refs/remotes/origin/dev';
+        box.git(['config', 'remote.origin.fetch', follows]);
+        isFound();
+      });
+
+      test('with a tag "main" on the server', () {
+        box.git(['push', '-q', 'origin', 'HEAD:refs/tags/main']);
+        isFound();
+      });
+
+      test('without a main on the server', () {
+        server.git(['update-ref', '-d', 'refs/heads/main']);
+        isFound();
+      });
+
+      test('or by a tag with the full name of it', () {
+        server.git(['update-ref', '-d', 'refs/heads/main']);
+        box
+          ..git(['update-ref', 'refs/tags/refs/remotes/origin/main', 'HEAD'])
+          ..git(['update-ref', '-d', 'refs/remotes/origin/main']);
+        isFound();
+      });
+    });
+
     test('nobody commits as a tool, and a merge does not credit one', () {
       for (final (author, bad) in [
         ('Copilot <x@example.com>', true),

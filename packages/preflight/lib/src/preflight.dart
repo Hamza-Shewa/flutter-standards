@@ -295,7 +295,7 @@ class Preflight {
     final problems = checkCommits(repo);
     if (problems.isNotEmpty) _fail(problems);
     final count = repo.git([
-      'rev-list', '--count', '--no-merges', '${repo.mergeBase}..HEAD', //
+      'rev-list', '--count', '--no-merges', ...repo.newCommits, //
     ]).trim();
     return '$count commits';
   }

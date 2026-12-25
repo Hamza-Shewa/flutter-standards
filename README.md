@@ -86,12 +86,34 @@ tool/standards.sh baseline
 Read [CHANGELOG.md](CHANGELOG.md) and do what it asks for. Commit, then run
 `tool/preflight.sh`, push, and run `tool/pr.sh`. Do not mix in other work.
 
+## Bring dev into main
+
+For a repository whose base branch is `dev`. Nothing else goes into `main` there,
+whatever a branch says in its own `standards.yaml`:
+
+```bash
+git fetch origin
+git switch -c release/dev-to-main --no-track origin/dev
+git merge -s ours -m "Join main into dev" origin/main
+git diff origin/dev HEAD    # must show nothing
+tool/preflight.sh
+git push -u origin release/dev-to-main
+tool/pr.sh --promote --title "chore: release dev to main"
+```
+
+`-s ours` keeps the files of `dev` and drops what only `main` has. Look at
+`git diff origin/dev origin/main` first, and move what you still need to `dev`.
+`tool/pr.sh` refuses the branch when it has other files than `dev`, or does not
+contain `main`. When one of them moves on, make the branch again. Merge with a
+merge commit: a squash loses the join, and `main` and `dev` drift apart again.
+
 ## Everyday use
 
 | Command | What it does |
 |---|---|
 | `tool/preflight.sh` | Runs every check and writes `build/preflight/report.md` |
 | `tool/pr.sh` | Writes the form, checks it, then opens or updates the pull request |
+| `tool/pr.sh --promote` | The same, but brings `dev` into `main`, with the exact files of `dev` |
 | `tool/pr.sh --check 12` | Checks the form of pull request 12 |
 | `tool/standards.sh rules` | Prints the rules |
 | `tool/standards.sh skills` | Lists the skills that a coding agent needs |

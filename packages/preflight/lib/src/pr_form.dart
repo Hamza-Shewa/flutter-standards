@@ -238,6 +238,45 @@ class PullRequest {
     return (result.stdout as String).trim();
   }
 
+  /// The only branch that goes into `main`. Not the `base` of standards.yaml,
+  /// because the pull request brings that file itself.
+  static const _promoted = 'dev';
+
+  /// Whether `main` takes `dev`, and no other pull request. A branch that says
+  /// `base: main` has to agree with the `dev` of the server, if there is one.
+  late final bool _mainTakesDev = () {
+    if (repo.config!.base != 'main') return true;
+    const branch = 'refs/heads/$_promoted';
+    if (repo.git(['ls-remote', 'origin', branch]).isEmpty) return false;
+    repo.git(Repo.fetchOf(_promoted));
+    final settings = repo.tryGit([
+      'show', '${Repo.serverRef(_promoted)}:standards.yaml', //
+    ]);
+    return settings != null && Config.parse(settings).base != 'main';
+  }();
+
+  /// `main` takes the files of `dev` and nothing else, because those were
+  /// reviewed on their way into `dev`.
+  List<String> _refusedByMain(String commit) {
+    final short = commit.substring(0, 8);
+    final dev = Repo.serverRef(_promoted);
+    final main = Repo.serverRef('main');
+    repo
+      ..git(Repo.fetchOf(_promoted))
+      ..git(Repo.fetchOf('main'));
+    String files(String commit) =>
+        repo.git(['rev-parse', '--verify', '$commit^{tree}']);
+    return [
+      if (files(commit) != files(dev))
+        'Only the exact files of origin/$_promoted can go into main, and $short '
+            'has others. Look at: git diff origin/$_promoted $short',
+      // Without the join, a merge keeps the files that only main has.
+      if (repo.tryGit(['merge-base', '--is-ancestor', main, commit]) == null)
+        '$short does not contain origin/main. Join it first: '
+            'git merge -s ours origin/main',
+    ];
+  }
+
   /// Checks the form of a pull request that exists already.
   Future<void> check(String number) async {
     final pr =
@@ -251,26 +290,43 @@ class PullRequest {
               ]),
             )
             as Map<String, dynamic>;
+    final commit = pr['headRefOid'] as String;
+    final target = pr['baseRefName'] as String;
+    final promotes = target == 'main' && _mainTakesDev;
+    if (promotes) repo.git(['fetch', '--quiet', 'origin', commit]);
     final problems = [
+      if (promotes) ..._refusedByMain(commit),
       for (final p in checkSubject(pr['title'] as String)) 'Title: $p',
       ...checkForm(
         pr['body'] as String,
         template: _template,
-        commit: pr['headRefOid'] as String,
-        base: pr['baseRefName'] as String,
+        commit: commit,
+        base: promotes ? _promoted : target,
       ),
     ];
     if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
     stdout.writeln('The form is complete.');
   }
 
-  /// Opens the pull request, or updates the one that this branch has.
-  Future<void> submit({String? title, bool allowFailing = false}) async {
+  /// Opens the pull request, or updates the one that this branch has. With
+  /// [promote] it brings `dev` into `main`.
+  Future<void> submit({
+    String? title,
+    bool allowFailing = false,
+    bool promote = false,
+  }) async {
     final branch = currentBranch(repo);
     if (branch == repo.config!.base) {
       throw StandardsError(
         'This is the base branch. Move the commits to a branch of their own.',
       );
+    }
+    if (promote && !_mainTakesDev) {
+      throw StandardsError('main is the base branch: leave out --promote.');
+    }
+    if (promote || repo.config!.base == 'main' && _mainTakesDev) {
+      final problems = _refusedByMain(_commit);
+      if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
     }
     final facts = _facts();
     final passed = facts['passed'] == true;
@@ -305,7 +361,7 @@ class PullRequest {
         body,
         template: _template,
         commit: _commit,
-        base: repo.config!.base,
+        base: promote ? _promoted : repo.config!.base,
         screens: (facts['screens'] as List? ?? []).cast<String>(),
       ))
         if (passed || p != 'Preflight: it did not pass.') p,
@@ -338,11 +394,18 @@ class PullRequest {
     }
     final file = repo.file('build/standards/pull_request_body.md')
       ..writeAsStringSync(passed ? body : '$_failedBanner\n\n$body');
-    final open = await _gh([
+    final [open, ...target] = (await _gh([
       'pr', 'list', '--head', branch, '--state', 'open', //
-      '--json', 'number', '--jq', '.[0].number // empty',
-    ]);
+      if (promote) ...['--base', 'main'],
+      '--json', 'number,baseRefName',
+      '--jq', r'.[0] // empty | "\(.number) \(.baseRefName)"',
+    ])).split(' ');
     if (open.isNotEmpty) {
+      if (!promote && repo.config!.base != 'main' && target.single == 'main') {
+        throw StandardsError(
+          'Pull request $open goes into main. Update it with --promote.',
+        );
+      }
       await _gh([
         'pr', 'edit', open, '--body-file', file.path, //
         if (title != null) ...['--title', title],
@@ -354,7 +417,8 @@ class PullRequest {
     }
     stdout.writeln(
       await _gh([
-        'pr', 'create', '--base', repo.config!.base, '--head', branch, //
+        'pr', 'create', '--head', branch, //
+        '--base', promote ? 'main' : repo.config!.base,
         '--title', subject,
         '--body-file', file.path,
       ]),

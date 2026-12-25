@@ -194,6 +194,10 @@ pull request is marked "do not merge", and the owner of the repository decides.
 | Commit under your own name, not that of a tool | Checked |
 | Each commit builds and does one thing | Review |
 
+Commits that `main` has on the server already are not checked again when a
+branch joins `main` into the base branch. The join itself is. When preflight
+cannot ask the server, it checks every commit.
+
 Example:
 
 ```
@@ -207,6 +211,7 @@ The server refused it only after the customer had entered the code.
 | Rule | How |
 |---|---|
 | Opened with `tool/pr.sh`, so the form is complete | Checked |
+| Goes into the base branch. Where the base is not `main`, only `tool/pr.sh --promote` goes into `main`: it contains `main` and has the exact files of `dev` | Checked |
 | The title follows the rules for the first line of a commit message | Checked |
 | Every section is filled in, and no answer is used twice. "Not applicable" needs a reason | Checked |
 | "For the reviewer" says where to start, what needs care and what is mechanical | Checked that it is filled in |
