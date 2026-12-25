@@ -15,7 +15,7 @@ tool/preflight.sh [--skip-osv] [--publish-status]
     Run every check and write build/preflight/report.md.
 tool/pr.sh [--title "..."] [--allow-failing] [--promote]
     Write the pull request form, check it, then open or update the pull request.
-    With --promote it goes into main, and must bring the files of the base.
+    With --promote it brings dev into main, with the exact files of dev.
 tool/pr.sh --check <number>
     Check the form of an existing pull request.
 tool/standards.sh rules       Print the rules.

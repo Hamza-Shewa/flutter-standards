@@ -925,7 +925,9 @@ void main() {
 
     test('main as the base branch needs no --promote', () {
       app.write('standards.yaml', 'kind: logic_package\nbase: main\n');
+      project.remote.git(['update-ref', '-d', 'refs/heads/dev']);
       expect(pr(['--promote']).stderr, contains('leave out --promote'));
+      expect(pr().stderr, contains('There is no preflight report'));
     });
 
     test('--check reads the title and the form', () {
@@ -1035,8 +1037,113 @@ void main() {
       });
 
       test('a new commit with a bad message still fails', () {
-        app.commit('More work.');
+        app
+          ..commit('More work.')
+          // The server decides what is on main, not this clone.
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
         expect(project.preflight(), ['Commit messages']);
+      });
+
+      test('main is read from the server when this clone is behind', () {
+        app.git(['update-ref', 'refs/remotes/origin/main', 'origin/dev']);
+        expect(project.preflight(), isEmpty);
+        expect(project.report, contains('| 0 commits |'));
+      });
+
+      /// Both ways into `main`: a new pull request, and one that is open.
+      void expectRefused(String reason) {
+        const title = ['--title', 'chore: release dev to main'];
+        expect(project.preflight(), isEmpty);
+        push();
+        pr(title);
+        fillIn('release_dev-to-main');
+        online();
+        expect(pr(['--check', '1']).stderr, contains(reason));
+        expect(promote().stderr, contains(reason));
+        expect(project.ghLog, isNot(contains('--base main --title')));
+      }
+
+      void useBase(String base) =>
+          app.write('standards.yaml', 'kind: logic_package\nbase: $base\n');
+
+      test('a branch cannot name another base to bring its own files', () {
+        useBase('dev2');
+        app
+          ..write('README.md', 'Not reviewed\n')
+          ..commit('chore: tidy the settings')
+          ..git(['push', '-q', 'origin', 'HEAD:dev2']);
+        expectRefused(refused);
+      });
+
+      test('nor name main itself as the base', () {
+        // Here main does not have the standard yet, so any base may be set.
+        app
+          ..git(['checkout', '-q', '-b', 'older', 'origin/dev'])
+          ..delete('.standards-version')
+          ..commit('chore: before the standard')
+          ..git(['push', '-q', '-f', 'origin', 'HEAD:main'])
+          ..git(['checkout', '-q', branch])
+          ..git(['reset', '-q', '--hard', 'older'])
+          ..git(['checkout', '-q', 'origin/dev', '--', '.standards-version']);
+        useBase('main');
+        app
+          ..write('README.md', 'Not reviewed\n')
+          ..commit('chore: tidy the settings');
+        expect(project.preflight(), isEmpty);
+        push();
+        const title = ['--title', 'chore: release dev to main'];
+        expect(pr(title).stderr, contains(refused));
+        expect(promote().stderr, contains(refused));
+        draft('release_dev-to-main')
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync(project.report);
+        online();
+        expect(pr(['--check', '1']).stderr, contains(refused));
+        expect(project.ghLog, isNot(contains('pr create')));
+      });
+
+      test(
+        'the report must compare with dev, also when dev says otherwise',
+        () {
+          useBase('dev2');
+          app
+            ..commit('chore: name another base')
+            ..git(['push', '-q', 'origin', 'HEAD:dev', 'HEAD:dev2']);
+          expectRefused('Preflight: it did not compare with dev.');
+        },
+      );
+
+      test('a branch that does not contain main is refused', () {
+        app.git(['reset', '-q', '--hard', 'origin/dev']);
+        expectRefused('does not contain origin/main');
+      });
+
+      test('the server decides what dev is, in every kind of clone', () {
+        app
+          ..write('README.md', 'One more\n')
+          ..commit('docs: change the readme');
+        expect(project.preflight(), isEmpty);
+        push();
+        app
+          ..git([
+            'config', 'remote.origin.fetch', //
+            '+refs/heads/main:refs/remotes/origin/main',
+          ])
+          ..git(['update-ref', 'refs/remotes/origin/dev', 'HEAD']);
+        expect(promote().stderr, contains(refused));
+      });
+
+      test('the server decides what main is, in every kind of clone', () {
+        app.git(['reset', '-q', '--hard', 'origin/dev']);
+        expect(project.preflight(), isEmpty);
+        push();
+        app
+          ..git([
+            'config', 'remote.origin.fetch', //
+            '+refs/heads/dev:refs/remotes/origin/dev',
+          ])
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        expect(promote().stderr, contains('does not contain origin/main'));
       });
 
       test('a join is refused when dev moved on', () {

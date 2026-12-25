@@ -6,13 +6,16 @@ Each version says what a repository must do to move to it.
 
 To move to it: `tool/standards.sh update`.
 
-- `tool/pr.sh --promote` opens a pull request into `main`. It accepts only the
-  exact files of the base branch. See "Bring the base branch into main" in the
-  README.
-- "Commit messages" skips commits that are on `origin/main` already, so that a
-  branch can join `main` into the base branch. New commits and the join itself
-  are still checked. A repository without `main`, or with `main` as its base,
-  sees no difference.
+- `tool/pr.sh --promote` opens a pull request that brings `dev` into `main`. It
+  accepts only a branch that contains `main` and has the exact files of `dev`,
+  whatever the branch says in its own `standards.yaml`. `--check` asks for the
+  same. See "Bring dev into main" in the README.
+- When the `dev` of the server has another base than `main`, a branch that sets
+  `base: main` cannot go into `main` either.
+- "Commit messages" skips commits that `main` has on the server already, so that
+  a branch can join `main` into the base branch. New commits and the join itself
+  are still checked. Without `main` on the server, offline, or with `main` as
+  the base, every commit is checked as before.
 
 ## v1.0.5
 

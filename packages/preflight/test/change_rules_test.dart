@@ -196,8 +196,10 @@ void main() {
 
     test('skips the commits of main, but not new ones or the join', () {
       final box = Sandbox();
+      final server = Sandbox();
       final base = box.commit();
       box
+        ..git(['remote', 'add', 'origin', server.root])
         ..git(['checkout', '-q', '--orphan', 'old'])
         ..commit('Old work.');
       final main = box.git(['rev-parse', 'HEAD']);
@@ -218,8 +220,59 @@ void main() {
         ..git(['tag', 'origin/main'])
         ..git(['branch', 'origin/main']);
       expect(problems(), hasLength(greaterThan(2)));
-      box.git(['update-ref', 'refs/remotes/origin/main', main]);
+      box.git(['push', '-q', server.root, '$main:refs/heads/main']);
       expect(problems(), unorderedEquals(fresh));
+    });
+
+    group('a new commit is not hidden by a local main,', () {
+      late Sandbox box;
+      late Sandbox server;
+      late String base;
+      setUp(() {
+        box = Sandbox();
+        server = Sandbox();
+        base = box.commit();
+        box
+          ..git(['remote', 'add', 'origin', server.root])
+          ..git(['push', '-q', 'origin', 'HEAD:refs/heads/main'])
+          ..git(['fetch', '-q', 'origin'])
+          ..commit('new and bad')
+          ..git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      });
+      void isFound() => expect(checkCommits(box.repo(base: base)), [
+        contains('"new and bad"'),
+      ]);
+
+      test('with the server there', isFound);
+
+      test('offline', () {
+        box.git(['remote', 'set-url', 'origin', '${server.root}/gone']);
+        isFound();
+      });
+
+      test('in a clone that follows one branch', () {
+        const follows = '+refs/heads/dev:refs/remotes/origin/dev';
+        box.git(['config', 'remote.origin.fetch', follows]);
+        isFound();
+      });
+
+      test('with a tag "main" on the server', () {
+        box.git(['push', '-q', 'origin', 'HEAD:refs/tags/main']);
+        isFound();
+      });
+
+      test('without a main on the server', () {
+        server.git(['update-ref', '-d', 'refs/heads/main']);
+        isFound();
+      });
+
+      test('or by a tag with the full name of it', () {
+        server.git(['update-ref', '-d', 'refs/heads/main']);
+        box
+          ..git(['update-ref', 'refs/tags/refs/remotes/origin/main', 'HEAD'])
+          ..git(['update-ref', '-d', 'refs/remotes/origin/main']);
+        isFound();
+      });
     });
 
     test('nobody commits as a tool, and a merge does not credit one', () {

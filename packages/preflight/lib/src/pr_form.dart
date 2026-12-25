@@ -238,18 +238,43 @@ class PullRequest {
     return (result.stdout as String).trim();
   }
 
-  /// `main` takes the files of the base branch and nothing else, because those
-  /// were reviewed on their way into the base branch.
-  String? _refusedByMain(String commit) {
-    final base = repo.config!.base;
-    repo.git(['fetch', '--quiet', 'origin', base]);
+  /// The only branch that goes into `main`. Not the `base` of standards.yaml,
+  /// because the pull request brings that file itself.
+  static const _promoted = 'dev';
+
+  /// Whether `main` takes `dev`, and no other pull request. A branch that says
+  /// `base: main` has to agree with the `dev` of the server, if there is one.
+  late final bool _mainTakesDev = () {
+    if (repo.config!.base != 'main') return true;
+    const branch = 'refs/heads/$_promoted';
+    if (repo.git(['ls-remote', 'origin', branch]).isEmpty) return false;
+    repo.git(Repo.fetchOf(_promoted));
+    final settings = repo.tryGit([
+      'show', '${Repo.serverRef(_promoted)}:standards.yaml', //
+    ]);
+    return settings != null && Config.parse(settings).base != 'main';
+  }();
+
+  /// `main` takes the files of `dev` and nothing else, because those were
+  /// reviewed on their way into `dev`.
+  List<String> _refusedByMain(String commit) {
+    final short = commit.substring(0, 8);
+    final dev = Repo.serverRef(_promoted);
+    final main = Repo.serverRef('main');
+    repo
+      ..git(Repo.fetchOf(_promoted))
+      ..git(Repo.fetchOf('main'));
     String files(String commit) =>
         repo.git(['rev-parse', '--verify', '$commit^{tree}']);
-    return files(commit) == files('refs/remotes/origin/$base')
-        ? null
-        : 'Only the exact files of origin/$base can go into main, and '
-              '${commit.substring(0, 8)} has others. Look at: '
-              'git diff origin/$base ${commit.substring(0, 8)}';
+    return [
+      if (files(commit) != files(dev))
+        'Only the exact files of origin/$_promoted can go into main, and $short '
+            'has others. Look at: git diff origin/$_promoted $short',
+      // Without the join, a merge keeps the files that only main has.
+      if (repo.tryGit(['merge-base', '--is-ancestor', main, commit]) == null)
+        '$short does not contain origin/main. Join it first: '
+            'git merge -s ours origin/main',
+    ];
   }
 
   /// Checks the form of a pull request that exists already.
@@ -267,16 +292,16 @@ class PullRequest {
             as Map<String, dynamic>;
     final commit = pr['headRefOid'] as String;
     final target = pr['baseRefName'] as String;
-    final promotes = target == 'main' && target != repo.config!.base;
+    final promotes = target == 'main' && _mainTakesDev;
     if (promotes) repo.git(['fetch', '--quiet', 'origin', commit]);
     final problems = [
-      if (promotes) ?_refusedByMain(commit),
+      if (promotes) ..._refusedByMain(commit),
       for (final p in checkSubject(pr['title'] as String)) 'Title: $p',
       ...checkForm(
         pr['body'] as String,
         template: _template,
         commit: commit,
-        base: promotes ? repo.config!.base : target,
+        base: promotes ? _promoted : target,
       ),
     ];
     if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
@@ -284,7 +309,7 @@ class PullRequest {
   }
 
   /// Opens the pull request, or updates the one that this branch has. With
-  /// [promote] it goes into `main` instead of the base branch.
+  /// [promote] it brings `dev` into `main`.
   Future<void> submit({
     String? title,
     bool allowFailing = false,
@@ -296,13 +321,12 @@ class PullRequest {
         'This is the base branch. Move the commits to a branch of their own.',
       );
     }
-    if (promote) {
-      if (repo.config!.base == 'main') {
-        throw StandardsError('main is the base branch: leave out --promote.');
-      }
-      if (_refusedByMain(_commit) case final problem?) {
-        throw StandardsError(problem);
-      }
+    if (promote && !_mainTakesDev) {
+      throw StandardsError('main is the base branch: leave out --promote.');
+    }
+    if (promote || repo.config!.base == 'main' && _mainTakesDev) {
+      final problems = _refusedByMain(_commit);
+      if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
     }
     final facts = _facts();
     final passed = facts['passed'] == true;
@@ -337,7 +361,7 @@ class PullRequest {
         body,
         template: _template,
         commit: _commit,
-        base: repo.config!.base,
+        base: promote ? _promoted : repo.config!.base,
         screens: (facts['screens'] as List? ?? []).cast<String>(),
       ))
         if (passed || p != 'Preflight: it did not pass.') p,
