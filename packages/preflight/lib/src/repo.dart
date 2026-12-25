@@ -182,13 +182,15 @@ class Repo {
   }();
 
   /// What `git log` reads to list the new commits of this branch. Those that
-  /// `main` has on the server are not new: a branch that joins `main` into the
-  /// base brings them along. This asks the server, because anything can move the
-  /// `origin/main` of a clone. Without an answer, every commit is new.
+  /// `main` or `dev` has on the server are not new: a branch that joins one of
+  /// them into the base brings them along. This asks the server, because anything
+  /// can move the `origin/main` of a clone. Without an answer, every commit is
+  /// new.
   late final List<String> newCommits = [
     '$mergeBase..HEAD',
-    if (config!.base != 'main' && tryGit(fetchOf('main')) != null)
-      '^${serverRef('main')}',
+    for (final branch in const ['main', 'dev'])
+      if (config!.base != branch && tryGit(fetchOf(branch)) != null)
+        '^${serverRef(branch)}',
   ];
 
   /// In full, because a tag or a branch can be called `origin/main` too.

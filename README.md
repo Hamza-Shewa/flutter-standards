@@ -127,7 +127,7 @@ merge commit: a squash loses the join, and `main` and `dev` drift apart again.
 | Files match the commit | Undo what hides a change from git: the log names the file and the command |
 | Locked standard | `tool/standards.sh setup` restores the files. For an ignore comment, add `, because <reason>` |
 | Size | Split the pull request, see section 9 of the rules |
-| Names, Commit messages | See sections 8 and 10. Before a push, `git commit --amend` or `git rebase` changes a message |
+| Names, Commit messages | See sections 8 and 10. Before a push, `git commit --amend` or `git rebase` changes a message. Commits that `main` or `dev` has on the server already are skipped; offline, every commit is checked |
 | Case-colliding paths | Rename one of the files |
 | Secret scan | Remove the secret and replace it at its source: it stays in the git history. When it says "in an earlier commit", rewrite that commit before you push. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
 | Translations | Add the key to every language file |
