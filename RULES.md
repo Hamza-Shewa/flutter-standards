@@ -194,9 +194,9 @@ pull request is marked "do not merge", and the owner of the repository decides.
 | Commit under your own name, not that of a tool | Checked |
 | Each commit builds and does one thing | Review |
 
-Commits that `main` has on the server already are not checked again when a
-branch joins `main` into the base branch. The join itself is. When preflight
-cannot ask the server, it checks every commit.
+Commits that `main` or `dev` has on the server already are not checked again when
+a branch joins one of them into the base branch. The join itself is. When
+preflight cannot ask the server, it checks every commit.
 
 Example:
 

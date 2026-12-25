@@ -13,6 +13,8 @@ class Sandbox {
     git(['init', '-q', '-b', 'dev']);
     git(['config', 'maintenance.auto', 'false']);
     git(['config', 'gc.auto', '0']);
+    // Some tests push to a sandbox, as the server.
+    git(['config', 'receive.denyCurrentBranch', 'ignore']);
   }
 
   late final String root;
@@ -47,13 +49,18 @@ class Sandbox {
     return git(['rev-parse', 'HEAD']);
   }
 
-  /// The repository compared with the commit [base].
-  Repo repo({String kind = 'app', String base = 'dev', String? languages}) =>
-      Repo(
-        root,
-        config: Config(kind: kind, base: 'dev', languages: languages),
-        baseRef: base,
-      );
+  /// The repository compared with the commit [base]. Its `standards.yaml` says
+  /// that everyone merges into [into].
+  Repo repo({
+    String kind = 'app',
+    String base = 'dev',
+    String into = 'dev',
+    String? languages,
+  }) => Repo(
+    root,
+    config: Config(kind: kind, base: into, languages: languages),
+    baseRef: base,
+  );
 }
 
 /// A released copy of this package's own templates.

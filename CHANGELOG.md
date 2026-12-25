@@ -2,6 +2,15 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.7
+
+To move to it: `tool/standards.sh update`.
+
+- "Commit messages" also skips commits that `dev` has on the server already, so
+  that a branch can join `dev` into another base branch. New commits and the join
+  itself are still checked. Without `dev` on the server, offline, or with `dev`
+  as the base, nothing changes.
+
 ## v1.0.6
 
 To move to it: `tool/standards.sh update`.
