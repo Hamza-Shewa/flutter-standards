@@ -194,6 +194,34 @@ void main() {
       expect(problems.single, contains('"side is bad"'));
     });
 
+    test('skips the commits of main, but not new ones or the join', () {
+      final box = Sandbox();
+      final base = box.commit();
+      box
+        ..git(['checkout', '-q', '--orphan', 'old'])
+        ..commit('Old work.');
+      final main = box.git(['rev-parse', 'HEAD']);
+      box
+        ..git(['checkout', '-q', 'dev'])
+        ..commit('new and bad')
+        ..git([
+          'merge', '-q', '-s', 'ours', '--allow-unrelated-histories', //
+          '-m', 'Join main\n\nGenerated with Codex', main,
+        ]);
+      List<String> problems() => checkCommits(box.repo(base: base));
+      final fresh = [contains('do not credit'), contains('"new and bad"')];
+
+      // Without main on the server, every commit counts.
+      expect(problems(), hasLength(greaterThan(2)));
+      // A tag or a branch with that name is not the main of the server.
+      box
+        ..git(['tag', 'origin/main'])
+        ..git(['branch', 'origin/main']);
+      expect(problems(), hasLength(greaterThan(2)));
+      box.git(['update-ref', 'refs/remotes/origin/main', main]);
+      expect(problems(), unorderedEquals(fresh));
+    });
+
     test('nobody commits as a tool, and a merge does not credit one', () {
       for (final (author, bad) in [
         ('Copilot <x@example.com>', true),

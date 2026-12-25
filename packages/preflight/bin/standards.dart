@@ -13,8 +13,9 @@ import '../lib/src/standard.dart';
 const _help = '''
 tool/preflight.sh [--skip-osv] [--publish-status]
     Run every check and write build/preflight/report.md.
-tool/pr.sh [--title "..."] [--allow-failing]
+tool/pr.sh [--title "..."] [--allow-failing] [--promote]
     Write the pull request form, check it, then open or update the pull request.
+    With --promote it goes into main, and must bring the files of the base.
 tool/pr.sh --check <number>
     Check the form of an existing pull request.
 tool/standards.sh rules       Print the rules.
@@ -91,6 +92,7 @@ Future<int> _run(List<String> args) async {
         await pr.submit(
           title: options['title'],
           allowFailing: options.containsKey('allow-failing'),
+          promote: options.containsKey('promote'),
         );
       }
     case 'hooks':
@@ -122,10 +124,12 @@ Future<int> _run(List<String> args) async {
   return 0;
 }
 
-const _flags = {'install', 'skip-osv', 'publish-status', 'allow-failing'};
+const _flags = {
+  'install', 'skip-osv', 'publish-status', 'allow-failing', 'promote', //
+};
 const _allowed = {
   'preflight': {'skip-osv', 'publish-status'},
-  'pr': {'title', 'check', 'allow-failing'},
+  'pr': {'title', 'check', 'allow-failing', 'promote'},
   'skills': {'install'},
   'setup': {'kind', 'base', 'languages'},
 };

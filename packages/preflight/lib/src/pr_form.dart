@@ -238,6 +238,20 @@ class PullRequest {
     return (result.stdout as String).trim();
   }
 
+  /// `main` takes the files of the base branch and nothing else, because those
+  /// were reviewed on their way into the base branch.
+  String? _refusedByMain(String commit) {
+    final base = repo.config!.base;
+    repo.git(['fetch', '--quiet', 'origin', base]);
+    String files(String commit) =>
+        repo.git(['rev-parse', '--verify', '$commit^{tree}']);
+    return files(commit) == files('refs/remotes/origin/$base')
+        ? null
+        : 'Only the exact files of origin/$base can go into main, and '
+              '${commit.substring(0, 8)} has others. Look at: '
+              'git diff origin/$base ${commit.substring(0, 8)}';
+  }
+
   /// Checks the form of a pull request that exists already.
   Future<void> check(String number) async {
     final pr =
@@ -251,26 +265,44 @@ class PullRequest {
               ]),
             )
             as Map<String, dynamic>;
+    final commit = pr['headRefOid'] as String;
+    final target = pr['baseRefName'] as String;
+    final promotes = target == 'main' && target != repo.config!.base;
+    if (promotes) repo.git(['fetch', '--quiet', 'origin', commit]);
     final problems = [
+      if (promotes) ?_refusedByMain(commit),
       for (final p in checkSubject(pr['title'] as String)) 'Title: $p',
       ...checkForm(
         pr['body'] as String,
         template: _template,
-        commit: pr['headRefOid'] as String,
-        base: pr['baseRefName'] as String,
+        commit: commit,
+        base: promotes ? repo.config!.base : target,
       ),
     ];
     if (problems.isNotEmpty) throw StandardsError(problems.join('\n'));
     stdout.writeln('The form is complete.');
   }
 
-  /// Opens the pull request, or updates the one that this branch has.
-  Future<void> submit({String? title, bool allowFailing = false}) async {
+  /// Opens the pull request, or updates the one that this branch has. With
+  /// [promote] it goes into `main` instead of the base branch.
+  Future<void> submit({
+    String? title,
+    bool allowFailing = false,
+    bool promote = false,
+  }) async {
     final branch = currentBranch(repo);
     if (branch == repo.config!.base) {
       throw StandardsError(
         'This is the base branch. Move the commits to a branch of their own.',
       );
+    }
+    if (promote) {
+      if (repo.config!.base == 'main') {
+        throw StandardsError('main is the base branch: leave out --promote.');
+      }
+      if (_refusedByMain(_commit) case final problem?) {
+        throw StandardsError(problem);
+      }
     }
     final facts = _facts();
     final passed = facts['passed'] == true;
@@ -338,11 +370,18 @@ class PullRequest {
     }
     final file = repo.file('build/standards/pull_request_body.md')
       ..writeAsStringSync(passed ? body : '$_failedBanner\n\n$body');
-    final open = await _gh([
+    final [open, ...target] = (await _gh([
       'pr', 'list', '--head', branch, '--state', 'open', //
-      '--json', 'number', '--jq', '.[0].number // empty',
-    ]);
+      if (promote) ...['--base', 'main'],
+      '--json', 'number,baseRefName',
+      '--jq', r'.[0] // empty | "\(.number) \(.baseRefName)"',
+    ])).split(' ');
     if (open.isNotEmpty) {
+      if (!promote && repo.config!.base != 'main' && target.single == 'main') {
+        throw StandardsError(
+          'Pull request $open goes into main. Update it with --promote.',
+        );
+      }
       await _gh([
         'pr', 'edit', open, '--body-file', file.path, //
         if (title != null) ...['--title', title],
@@ -354,7 +393,8 @@ class PullRequest {
     }
     stdout.writeln(
       await _gh([
-        'pr', 'create', '--base', repo.config!.base, '--head', branch, //
+        'pr', 'create', '--head', branch, //
+        '--base', promote ? 'main' : repo.config!.base,
         '--title', subject,
         '--body-file', file.path,
       ]),

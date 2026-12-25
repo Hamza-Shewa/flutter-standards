@@ -2,6 +2,18 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.6
+
+To move to it: `tool/standards.sh update`.
+
+- `tool/pr.sh --promote` opens a pull request into `main`. It accepts only the
+  exact files of the base branch. See "Bring the base branch into main" in the
+  README.
+- "Commit messages" skips commits that are on `origin/main` already, so that a
+  branch can join `main` into the base branch. New commits and the join itself
+  are still checked. A repository without `main`, or with `main` as its base,
+  sees no difference.
+
 ## v1.0.5
 
 To move to it: `tool/standards.sh update`. The lint list has two more rules, so

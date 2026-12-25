@@ -68,6 +68,8 @@ class Preflight {
     final commit = repo.git(['rev-parse', 'HEAD']).trim();
     final dirtyBefore = _status();
     repo.tryGit(['fetch', '--quiet', 'origin', repo.config!.base]);
+    // By itself, because it fails where there is no main.
+    repo.tryGit(['fetch', '--quiet', 'origin', 'main']);
 
     final mergeBase = repo.mergeBase; // Stop here when there is no base.
 
@@ -295,7 +297,7 @@ class Preflight {
     final problems = checkCommits(repo);
     if (problems.isNotEmpty) _fail(problems);
     final count = repo.git([
-      'rev-list', '--count', '--no-merges', '${repo.mergeBase}..HEAD', //
+      'rev-list', '--count', '--no-merges', ...repo.newCommits, //
     ]).trim();
     return '$count commits';
   }

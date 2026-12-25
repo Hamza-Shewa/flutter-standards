@@ -181,6 +181,18 @@ class Repo {
     return sha;
   }();
 
+  /// What `git log` reads to list the new commits of this branch. Those that
+  /// `main` has on the server are not new: a branch that joins `main` into the
+  /// base brings them along.
+  late final List<String> newCommits = [
+    '$mergeBase..HEAD',
+    if (config!.base != 'main' &&
+        tryGit(['rev-parse', '--quiet', '--verify', _main]) != null)
+      '^$_main',
+  ];
+  // In full, because a tag or a branch can be called "origin/main" too.
+  static const _main = 'refs/remotes/origin/main';
+
   /// The content of [path] on the base branch, where this branch left it.
   String? atBase(String path) => tryGit(['show', '$mergeBase:$path']);
 
