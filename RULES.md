@@ -151,6 +151,17 @@ Do not shorten words, except ones that everybody uses, such as `id` or `url`.
 
 One pull request does one thing: one feature, one fix or one refactor.
 
+`pubspec.yaml` and `pubspec.lock` belong to that one thing. When a change needs a
+new package, or a newer version or commit of one, update both files in the same
+pull request as the code that needs it, not in one of their own. This also holds
+for a package of your own team. Change only the packages that the code needs.
+Open a pull request with only these files when no code goes with them, such as a
+security update. How: Review.
+
+When the package change is not merged yet, open the pull request as a draft that
+points to the commit of the open one. After that merge, move the lock file to the
+merged commit in the same pull request, and run preflight again.
+
 | Limit | How |
 |---|---|
 | At most 600 changed lines outside `test/` | Checked |

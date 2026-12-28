@@ -2,6 +2,15 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.8
+
+To move to it: `tool/standards.sh update`.
+
+- `pubspec.yaml` and `pubspec.lock` change in the same pull request as the code
+  that needs them. A pull request with only these files is for a change without
+  code, such as a security update. The size limits have never counted lock files.
+  No check changed. See "Size of a pull request" in the rules.
+
 ## v1.0.7
 
 To move to it: `tool/standards.sh update`.

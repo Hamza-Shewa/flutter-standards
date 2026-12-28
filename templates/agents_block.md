@@ -14,7 +14,9 @@ Where other instructions in this repository differ, the stricter one applies.
 1. Before you change code, read the rules: `tool/standards.sh rules`.
 2. Follow them: coding style, design patterns, semantic IDs, and the required
    unit, regression, widget and golden tests.
-   One pull request does one thing and stays within the size limits.
+   One pull request does one thing and stays within the size limits. Changes to
+   `pubspec.yaml` and `pubspec.lock` go with the code that needs them, not in a
+   pull request of their own.
 3. Before you push, commit everything and run `tool/preflight.sh`. Fix the
    cause of a failure. Never skip a step, and never write a report by hand.
 4. Open and update pull requests with `tool/pr.sh` only, never with
