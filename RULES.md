@@ -153,7 +153,7 @@ One pull request does one thing: one feature, one fix or one refactor.
 
 `pubspec.yaml` and `pubspec.lock` belong to that one thing. When a change needs a
 new package, or a newer version or commit of one, update both files in the same
-pull request as the code that needs it, not in one of their own. This also holds
+pull request as the code that needs it, not in a separate one. This also holds
 for a package of your own team. Change only the packages that the code needs.
 Open a pull request with only these files when no code goes with them, such as a
 security update. How: Review.
