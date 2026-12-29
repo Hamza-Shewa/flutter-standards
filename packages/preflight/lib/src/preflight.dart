@@ -39,6 +39,9 @@ class Preflight {
   final _failed = <String>{};
   List<Issue> _issues = [];
 
+  /// The root, as '', and the packages in subfolders.
+  late final _packageFolders = ['', ...repo.nested];
+
   /// Files whose analyzer errors were let through, because the list of known
   /// failures says that they do not load.
   final _notLoading = <String>{};
@@ -48,11 +51,17 @@ class Preflight {
     Directory('${repo.root}/build/preflight').createSync(recursive: true);
     const packages = 'Dependencies (pub get)';
     await _step(packages, () async {
-      final locked = repo.read('pubspec.lock');
+      final locked = {
+        for (final folder in _packageFolders)
+          '${folder}pubspec.lock': ?repo.read('${folder}pubspec.lock'),
+      };
       await installPackages();
-      if (locked != null && repo.read('pubspec.lock') != locked) {
-        _fail(['pubspec.lock changed: commit the versions that are in use.']);
-      }
+      final problems = [
+        for (final MapEntry(key: path, value: text) in locked.entries)
+          if (repo.read(path) != text)
+            '$path changed: commit the versions that are in use.',
+      ];
+      if (problems.isNotEmpty) _fail(problems);
       return 'installed';
     });
     await _step('Dependency audit', _audit, after: packages);
@@ -198,14 +207,15 @@ class Preflight {
   Future<String> _exec(
     String command,
     List<String> args, {
-    String? workingDirectory,
+    String? root,
+    String folder = '',
     bool allowFailure = false,
     bool withErrors = false,
   }) async {
     final process = await Process.start(
       command,
       args,
-      workingDirectory: workingDirectory ?? repo.root,
+      workingDirectory: '${root ?? repo.root}/$folder',
     );
     const decoder = Utf8Decoder(allowMalformed: true);
     final output = StringBuffer();
@@ -217,7 +227,9 @@ class Preflight {
     ])).last;
     if (code != 0 && !allowFailure) {
       throw StandardsError(
-        '$command ${args.join(' ')} failed ($code)\n$output$errors'.trim(),
+        '$command ${args.join(' ')} failed ($code)'
+                '${folder.isEmpty ? '' : ' in $folder'}\n$output$errors'
+            .trim(),
       );
     }
     return withErrors ? '$errors$output' : '$output';
@@ -238,13 +250,19 @@ class Preflight {
         if (RegExp('^[a-zS] ').hasMatch(line))
           '${line.substring(2)}: git does not look at changes in it. Undo that '
               'with: git update-index --no-skip-worktree --no-assume-unchanged',
-      if (repo.file(overrides).existsSync() && list([overrides]).isEmpty)
-        '$overrides changes the packages here only. Remove it.',
+      for (final folder in _packageFolders)
+        if ('$folder$overrides' case final path
+            when repo.file(path).existsSync() && list([path]).isEmpty)
+          '$path changes the packages here only. Remove it.',
     ];
     if (problems.isNotEmpty) _fail(problems);
     final local = [
       for (final path in list([
-        '--others', '--ignored', '--exclude-standard', '--', 'lib', 'test', //
+        '--others', '--ignored', '--exclude-standard', '--', //
+        for (final folder in _packageFolders) ...[
+          '${folder}lib',
+          '${folder}test',
+        ],
       ]))
         if (path.endsWith('.dart') && !isGenerated(path)) path,
     ];
@@ -361,25 +379,33 @@ class Preflight {
     return version;
   }
 
-  bool get _usesBuildRunner => RegExp(
+  bool _usesBuildRunner(String folder) => RegExp(
     r'^\s+build_runner:',
     multiLine: true,
-  ).hasMatch(repo.read('pubspec.yaml') ?? '');
+  ).hasMatch(repo.read('${folder}pubspec.yaml') ?? '');
 
   static final _randomFile = RegExp(r'(^|/)env[^/]*\.g\.dart$');
 
-  Future<void> installPackages() => _exec('flutter', ['pub', 'get']);
+  Future<void> installPackages() async {
+    for (final folder in _packageFolders) {
+      await _exec('flutter', ['pub', 'get'], folder: folder);
+    }
+  }
 
   Future<String> _packages() async {
     await installPackages();
-    return 'installed';
+    return [
+      'installed',
+      if (repo.nested.isNotEmpty) 'also in ${repo.nested.join(', ')}',
+    ].join(', ');
   }
 
   /// Changed generated files that build_runner wrote again in this run.
   final _rebuilt = <String>{};
 
   Future<String> _generatedCode() async {
-    if (!_usesBuildRunner) return 'nothing to generate';
+    final folders = _packageFolders.where(_usesBuildRunner);
+    if (folders.isEmpty) return 'nothing to generate';
     // Obfuscated env files have other numbers on every build.
     final random = _randomFile;
     Map<String, String> snapshot() => {
@@ -392,34 +418,8 @@ class Preflight {
     List<String> modified() => repo.git(['ls-files', '-m']).split('\n');
     final before = snapshot();
     final modifiedBefore = modified();
-    // Without them, only a real generator can bring them back.
-    final removed = {
-      for (final path in repo.changed.keys)
-        if (isGenerated(path)) path: repo.file(path).readAsBytesSync(),
-    };
-    for (final path in removed.keys) {
-      repo.file(path).deleteSync();
-    }
-    // The cache skips an old output that a checkout or a merge put back.
-    final cache = Directory('${repo.root}/.dart_tool/build');
-    if (cache.existsSync()) cache.deleteSync(recursive: true);
-    try {
-      await _exec('dart', [
-        'run',
-        'build_runner',
-        'build',
-        '--delete-conflicting-outputs',
-      ]);
-    } finally {
-      for (final MapEntry(key: path, value: bytes) in removed.entries) {
-        if (repo.file(path).existsSync()) {
-          _rebuilt.add(path);
-        } else {
-          repo.file(path)
-            ..parent.createSync(recursive: true)
-            ..writeAsBytesSync(bytes);
-        }
-      }
+    for (final folder in folders) {
+      await _generateAgain(folder);
     }
     final different = <String>[];
     for (final path in modified()) {
@@ -438,6 +438,40 @@ class Preflight {
       _fail([for (final path in stale) '$path was not up to date. Commit it.']);
     }
     return 'up to date';
+  }
+
+  /// Runs build_runner in one package, without its changed generated files.
+  Future<void> _generateAgain(String folder) async {
+    // Without them, only a real generator can bring them back.
+    final removed = {
+      for (final path in repo.changed.keys)
+        if (isGenerated(path) && repo.packageOf(path) == folder)
+          path: repo.file(path).readAsBytesSync(),
+    };
+    for (final path in removed.keys) {
+      repo.file(path).deleteSync();
+    }
+    // The cache skips an old output that a checkout or a merge put back.
+    final cache = Directory('${repo.root}/$folder.dart_tool/build');
+    if (cache.existsSync()) cache.deleteSync(recursive: true);
+    try {
+      await _exec('dart', [
+        'run',
+        'build_runner',
+        'build',
+        '--delete-conflicting-outputs',
+      ], folder: folder);
+    } finally {
+      for (final MapEntry(key: path, value: bytes) in removed.entries) {
+        if (repo.file(path).existsSync()) {
+          _rebuilt.add(path);
+        } else {
+          repo.file(path)
+            ..parent.createSync(recursive: true)
+            ..writeAsBytesSync(bytes);
+        }
+      }
+    }
   }
 
   Future<String> _formatting() async {
@@ -501,15 +535,38 @@ class Preflight {
     ].join(', ');
   }
 
-  Future<List<Issue>> analyze() async => parseAnalysis(
-    await _exec(
-      'dart',
-      ['analyze', '--format=json'],
-      allowFailure: true,
-      withErrors: true,
-    ),
-    repo.root,
-  );
+  /// Analyzes each installed package in a run of its own, an `example/` too. In
+  /// a run over several, `dart analyze` often stops before the lint plugin has
+  /// reported everything. With `--packages`, all files count as one package.
+  Future<List<Issue>> analyze() async {
+    const config = '.dart_tool/package_config.json';
+    final folders = [
+      '',
+      for (final folder in repo.pubspecFolders)
+        if (repo.file('$folder$config').existsSync()) folder,
+    ];
+    final result = <Issue>[];
+    for (final folder in folders) {
+      final output = await _exec(
+        'dart',
+        [
+          'analyze',
+          '--format=json',
+          '--packages=${repo.file('$folder$config').path}',
+        ],
+        allowFailure: true,
+        withErrors: true,
+      );
+      result.addAll([
+        for (final issue in parseAnalysis(output, repo.root))
+          // Files of another package lack their own packages in this run.
+          if (Repo.closest(folders, issue.path) == folder)
+            // analysis_options.yaml excludes only the build folder in the root.
+            if (!repo.inPackage(issue.path).startsWith('build/')) issue,
+      ]);
+    }
+    return result;
+  }
 
   /// A lint plugin that does not load reports nothing, which looks like a
   /// pass. So first prove that it finds a known mistake.
@@ -526,11 +583,11 @@ class Preflight {
       File('$root/lib/canary.dart')
         ..parent.createSync()
         ..writeAsStringSync('const double accountBalance = 1;\n');
-      await _exec('dart', ['pub', 'get'], workingDirectory: root);
+      await _exec('dart', ['pub', 'get'], root: root);
       final output = await _exec(
         'dart',
         ['analyze', '--format=json'],
-        workingDirectory: root,
+        root: root,
         allowFailure: true,
       );
       if (!parseAnalysis(
@@ -564,15 +621,23 @@ class Preflight {
         : known.difference(parseKnownFailures(knownAtBase));
     final fresh = run.failed.difference(known);
     final fixed = known.intersection(run.passed);
+    final untested = repo.nested.toSet().difference(_testedPackages);
     facts['tests'] =
         '${run.passed.length} passed, ${run.failed.length} failed '
         '(${run.failed.length - fresh.length} known), ${run.skipped.length} skipped';
     final problems = [
-      for (final line in unsafeTestSettings(
-        repo.read('dart_test.yaml') ?? '',
-        repo.atBase('dart_test.yaml') ?? '',
-      ))
-        'dart_test.yaml may hide tests: $line',
+      for (final folder in ['', ..._testedPackages])
+        for (final line in unsafeTestSettings(
+          repo.read('${folder}dart_test.yaml') ?? '',
+          repo.atBase('${folder}dart_test.yaml') ?? '',
+        ))
+          '${folder}dart_test.yaml may hide tests: $line',
+      for (final folder in untested)
+        if (repo.changed.keys.any(
+          (path) =>
+              repo.packageOf(path) == folder && isLibCode(repo.inPackage(path)),
+        ))
+          '$folder has changed code, but no tests.',
       for (final name in fresh) 'failed: $name',
       for (final name in added) 'added to $knownFailuresPath: $name',
       for (final path in _notLoading)
@@ -588,25 +653,52 @@ class Preflight {
     for (final name in fixed) {
       stdout.writeln('Passes now, remove it from $knownFailuresPath: $name');
     }
-    final nested = [
-      for (final path in repo.files)
-        if (path.endsWith('/pubspec.yaml'))
-          if (path.substring(0, path.length - 'pubspec.yaml'.length)
-              case final folder
-              when repo.files.any((f) => f.startsWith('${folder}test/')))
-            folder,
+    final notRun = [
+      for (final folder in repo.pubspecFolders)
+        if (!repo.nested.contains(folder) &&
+            repo.files.any((path) => path.startsWith('${folder}test/')))
+          folder,
     ];
     return [
       '${facts['tests']}',
       if (fixed.isNotEmpty) '${fixed.length} listed tests pass now',
-      if (nested.isNotEmpty) 'not run: ${nested.join(', ')}',
+      if (untested.isNotEmpty) 'without tests: ${untested.join(', ')}',
+      if (notRun.isNotEmpty) 'not run: ${notRun.join(', ')}',
     ].join(', ');
   }
 
-  /// Runs every test, plus one that loads all of `lib/`, and returns the total
-  /// coverage, or null when it was not measured.
+  /// The packages in subfolders that have tests.
+  late final Set<String> _testedPackages = {
+    for (final path in repo.files)
+      if (repo.inPackage(path).startsWith('test/') &&
+          path.endsWith('_test.dart'))
+        if (repo.packageOf(path) case final folder when folder.isNotEmpty)
+          folder,
+  };
+
+  /// Runs the tests of every package and returns the total coverage, or null
+  /// when it was not measured.
   Future<double?> runTests() async {
-    final pubspec = repo.read('pubspec.yaml') ?? '';
+    final runs = <TestRun>[];
+    LineHits? hits = {};
+    for (final folder in ['', ..._testedPackages]) {
+      try {
+        final (run, own) = await _testPackage(folder);
+        runs.add(run);
+        hits = own == null || hits == null ? null : {...hits, ...own};
+      } on StandardsError catch (e) {
+        throw folder.isEmpty ? e : StandardsError('$folder: $e');
+      }
+    }
+    _testRun = TestRun.merged(runs);
+    _hits = hits;
+    return hits == null ? null : totalCoverage(hits);
+  }
+
+  /// Runs every test of one package, plus one that loads all of its `lib/`. The
+  /// paths in the result start at the root of the repository.
+  Future<(TestRun, LineHits?)> _testPackage(String folder) async {
+    final pubspec = repo.read('${folder}pubspec.yaml') ?? '';
     if (!RegExp(r'^\s+flutter_test:', multiLine: true).hasMatch(pubspec)) {
       throw StandardsError(
         'Add flutter_test (sdk: flutter) to dev_dependencies. A package without '
@@ -620,37 +712,55 @@ class Preflight {
     const loader = '$_work/load_all_test.dart';
     const json = '$_work/tests.json';
     const lcov = '$_work/lcov.info';
-    repo.file(loader)
+    repo.file('$folder$loader')
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(
         loaderSource(name!, {
-          for (final path in repo.files.where(isLibCode))
-            path: repo.read(path)!,
+          for (final path in repo.files)
+            if (repo.packageOf(path) == folder)
+              if (repo.inPackage(path) case final own when isLibCode(own))
+                own: repo.read(path)!,
         }),
       );
-    for (final old in [json, lcov]) {
+    for (final old in ['$folder$json', '$folder$lcov']) {
       if (repo.file(old).existsSync()) repo.file(old).deleteSync();
     }
     // A container with little memory needs a limit.
     final concurrency = Platform.environment['FLUTTER_TEST_CONCURRENCY'] ?? '';
-    final output = await _exec('flutter', [
-      'test',
-      if (concurrency.isNotEmpty) '--concurrency=$concurrency',
-      '--coverage',
-      '--coverage-path=$lcov',
-      '--file-reporter=json:$json',
-      'test',
-      loader,
-    ], allowFailure: true);
+    final output = await _exec(
+      'flutter',
+      [
+        'test',
+        if (concurrency.isNotEmpty) '--concurrency=$concurrency',
+        '--coverage',
+        '--coverage-path=$lcov',
+        '--file-reporter=json:$json',
+        'test',
+        loader,
+      ],
+      folder: folder,
+      allowFailure: true,
+    );
     repo.file('build/preflight/test_output.log')
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(output);
-    final report = repo.read(json);
+      ..writeAsStringSync(
+        output,
+        mode: folder.isEmpty ? FileMode.write : FileMode.append,
+      );
+    final report = repo.read('$folder$json');
     if (report == null) throw StandardsError('No test ran.\n$output');
-    _testRun = TestRun.parse(report, repo.root, loader: loader);
-    final coverage = repo.read(lcov);
-    if (coverage == null) return null;
-    return totalCoverage(_hits = parseLcov(coverage));
+    final coverage = repo.read('$folder$lcov');
+    return (
+      TestRun.parse(report, repo.root, loader: '$folder$loader'),
+      coverage == null
+          ? null
+          : {
+              for (final MapEntry(key: path, value: lines) in parseLcov(
+                coverage,
+              ).entries)
+                '$folder$path': lines,
+            },
+    );
   }
 
   Future<String> _coverage() async {
@@ -679,7 +789,7 @@ class Preflight {
   Future<String> _regression() async {
     final tagged = [
       for (final path in repo.files)
-        if (path.startsWith('test/') &&
+        if (repo.inPackage(path).startsWith('test/') &&
             path.endsWith('_test.dart') &&
             hasRegressionTag(repo.read(path)!))
           path,
@@ -697,7 +807,7 @@ class Preflight {
     final touched = tagged
         .where((path) => repo.changed.containsKey(path) && ran.contains(path))
         .toList();
-    if (repo.changed.keys.any(isLibCode) &&
+    if (repo.changed.keys.map(repo.inPackage).any(isLibCode) &&
         isFix(currentBranch(repo), subjects) &&
         touched.isEmpty) {
       throw StandardsError(
@@ -737,23 +847,32 @@ class Preflight {
   }
 
   Future<String> _audit() async {
-    final packages = parseHostedPackages(
-      await _exec('dart', ['pub', 'deps', '--json']),
-    );
-    final findings = [
-      if (!skipOsv) ...await queryOsv(packages),
-      ...await queryPubDev(packages),
-    ];
-    final result = applyAcceptedRisks(
-      findings,
-      repo.read(risksPath),
-      DateTime.now(),
-    );
-    if (result.open.isNotEmpty) _fail(result.open);
+    final asked = <String>{};
+    final open = <String>[];
+    final accepted = <String>{};
+    for (final folder in _packageFolders) {
+      final packages = parseHostedPackages(
+        await _exec('dart', ['pub', 'deps', '--json'], folder: folder),
+      )..removeWhere((name, version) => !asked.add('$name $version'));
+      final result = applyAcceptedRisks(
+        [
+          if (!skipOsv) ...await queryOsv(packages),
+          ...await queryPubDev(packages),
+        ],
+        repo.read(risksPath),
+        DateTime.now(),
+      );
+      open.addAll([
+        for (final risk in result.open)
+          folder.isEmpty ? risk : '$folder: $risk',
+      ]);
+      accepted.addAll(result.accepted);
+    }
+    if (open.isNotEmpty) _fail(open);
     return [
-      '${packages.length} packages',
-      if (result.accepted.isEmpty) 'no findings',
-      if (result.accepted.isNotEmpty) 'accepted: ${result.accepted.join('; ')}',
+      '${asked.length} packages',
+      if (accepted.isEmpty) 'no findings',
+      if (accepted.isNotEmpty) 'accepted: ${accepted.join('; ')}',
     ].join(', ');
   }
 }

@@ -45,6 +45,23 @@ void main() {
       expect(size().problems.single, contains('1201 changed lines of tests'));
     });
 
+    test('tests of a package in a subfolder are tests', () {
+      box
+        ..write('packages/x/pubspec.yaml', 'name: x\n')
+        ..write('packages/x/test/a_test.dart', lines(700))
+        ..write('packages/x/integration_test/a_test.dart', lines(500));
+      expect(size().problems, isEmpty);
+      expect(size().codeLines, 1);
+      expect(size().testLines, 1200);
+      box.write('packages/x/lib/test/a.dart', lines(600));
+      expect(size().problems.single, contains('601 changed lines outside'));
+    });
+
+    test('a folder called test without a package is not one', () {
+      box.write('tool/test/a.dart', lines(601));
+      expect(size().problems.single, contains('601 changed lines outside'));
+    });
+
     test('removed lines of a changed file count', () {
       box
         ..write('lib/old.dart', lines(20))

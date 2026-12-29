@@ -34,6 +34,41 @@ void main() {
     }
   });
 
+  group('packages in subfolders', () {
+    late Sandbox box;
+    setUp(() {
+      box = Sandbox();
+      for (final folder in [
+        '', 'example/', 'packages/x/', 'packages/x/example/', //
+        'packages/x/y/', 'packages/example/', 'test/data/', //
+        'packages/x/test/data/',
+      ]) {
+        box.write('${folder}pubspec.yaml', '');
+      }
+      box.commit();
+    });
+
+    test('are all but the example of a package and the data of a test', () {
+      expect(box.repo().nested, [
+        'packages/example/', 'packages/x/', 'packages/x/y/', //
+      ]);
+    });
+
+    test('a file belongs to the closest one', () {
+      final repo = box.repo();
+      for (final (path, package) in [
+        ('lib/a.dart', ''),
+        ('packages/xx/lib/a.dart', ''),
+        ('packages/x/lib/a.dart', 'packages/x/'),
+        ('packages/x/y/lib/a.dart', 'packages/x/y/'),
+        ('packages/x/example/lib/a.dart', 'packages/x/'),
+      ]) {
+        expect(repo.packageOf(path), package, reason: path);
+        expect('$package${repo.inPackage(path)}', path);
+      }
+    });
+  });
+
   group('changes since the base', () {
     late Sandbox box;
     late String base;

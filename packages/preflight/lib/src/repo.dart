@@ -218,6 +218,40 @@ class Repo {
       if (FileSystemEntity.isFileSync('$root/$path')) path,
   ];
 
+  /// The folder of every `pubspec.yaml` below the root, such as
+  /// `packages/cards/`.
+  late final List<String> pubspecFolders = [
+    for (final path in files)
+      if (path.endsWith('/pubspec.yaml'))
+        path.substring(0, path.length - 'pubspec.yaml'.length),
+  ];
+
+  /// The packages in subfolders. Not the `example/` of a package: Flutter
+  /// installs it together with that package, and its tests are often old
+  /// template code. Not a folder below `test/` either: that is test data.
+  late final List<String> nested = [
+    for (final folder in pubspecFolders)
+      if (!'/$folder'.contains('/test/') && !_isExample(folder)) folder,
+  ];
+
+  bool _isExample(String folder) {
+    if (!'/$folder'.endsWith('/example/')) return false;
+    final parent = folder.substring(0, folder.length - 'example/'.length);
+    return parent.isEmpty || pubspecFolders.contains(parent);
+  }
+
+  /// The folder in [nested] that [path] belongs to, or '' for the root.
+  String packageOf(String path) => closest(nested, path);
+
+  /// The deepest of [folders] that contains [path], or '' when none does.
+  static String closest(Iterable<String> folders, String path) => folders
+      .where(path.startsWith)
+      .fold('', (a, b) => b.length > a.length ? b : a);
+
+  /// [path] as its own package names it: `lib/a.dart` for
+  /// `packages/cards/lib/a.dart`.
+  String inPackage(String path) => path.substring(packageOf(path).length);
+
   /// New, changed and renamed files, with the path each had on the base.
   /// Uncommitted work counts, so the checks are useful before a commit.
   late final Map<String, String?> changed = () {

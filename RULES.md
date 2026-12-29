@@ -91,14 +91,32 @@ including the old ones.
 | Total coverage does not fall below the baseline | Checked |
 | A change to `dart_test.yaml` adds only tag names, comments, `timeout` and `concurrency`, because other settings can hide tests | Checked |
 | No test fails, except those listed in `tool/preflight/known_failing_tests.txt`. That list can only shrink | Checked |
+| A package in a subfolder whose `lib/` changed has tests | Checked |
 | At least one test is tagged `regression` | Checked |
 | A bug fix (a `fix/` or `hotfix/` branch, or a `fix` commit) adds or changes a test tagged `regression` | Checked |
 | The regression test failed before the fix | Review |
 | Assertions check behaviour, not only that nothing was thrown | Review |
 
 Tests run with `flutter test` in the root of the repository, so every kind of
-repository has `flutter_test` in `dev_dependencies`. Tests of a package in a
-subfolder do not run. The report names them.
+repository has `flutter_test` in `dev_dependencies`.
+
+### Packages in subfolders
+
+Every folder with a `pubspec.yaml`, such as `packages/cards/`, is a package of
+its own. Preflight installs it, analyzes it, writes its generated code again,
+runs its tests and audits its dependencies. Its tests and coverage count
+together with those of the root, so it needs `flutter_test` too when it has
+tests. The report names the packages that have none.
+
+Two kinds of folders are different:
+
+- The `example/` of a package is installed and analyzed, but its tests do not
+  run, because they are often old template code. The report names them. Its
+  dependencies are not audited. Tests that matter belong in the package itself.
+- A `pubspec.yaml` below a `test/` folder is data of a test.
+
+What preflight does not check in a package in a subfolder, so a reviewer has to:
+screens and goldens (the next part) and the names of files (section 8).
 
 ### Screens (`app` and `ui_package`)
 
@@ -167,6 +185,8 @@ merged commit in the same pull request, and run preflight again.
 | At most 600 changed lines outside `test/` | Checked |
 | At most 20 changed files outside `test/` | Checked |
 | At most 1,200 changed lines of tests | Checked |
+
+The `test/` folder of a package in a subfolder counts as `test/` too.
 
 Added and removed lines both count. These do not count: generated files, lock
 files, images and goldens, fonts, the locked files of this standard, the lines
