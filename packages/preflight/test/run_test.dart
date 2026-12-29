@@ -28,10 +28,12 @@ class Project {
     Process.runSync('cp', ['-R', release.root, '$cache/${standard.sha}']);
 
     _tool('flutter', r'''
+[ ! -d "$ANSWERS/${PWD##*/}" ] || ANSWERS="$ANSWERS/${PWD##*/}"
 case "$1" in
 --version) cat "$ANSWERS/flutter.json" ;;
 pub)
   [ ! -f "$ANSWERS/pub_fails" ] || { echo "no such package" >&2; exit 1; }
+  mkdir -p .dart_tool && echo '{}' >.dart_tool/package_config.json
   [ ! -f "$ANSWERS/new_lock" ] || cp "$ANSWERS/new_lock" pubspec.lock ;;
 test)
   echo "$*" >"$ANSWERS/test.log"
@@ -43,8 +45,13 @@ test)
   done ;;
 esac''');
     _tool('dart', '''
+[ ! -d "\$ANSWERS/\${PWD##*/}" ] || ANSWERS="\$ANSWERS/\${PWD##*/}"
 case "\$1 \$2" in
-"analyze "*) if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"; else cat "\$ANSWERS/analyze.json"; fi ;;
+"analyze "*)
+  folder="\${*##*--packages=}"; folder="\${folder%/.dart_tool/package_config.json}"
+  if [ -f lib/canary.dart ]; then cat "\$ANSWERS/canary.json"
+  elif [ -f "\$ANSWERS/\${folder##*/}/analyze.json" ]; then cat "\$ANSWERS/\${folder##*/}/analyze.json"
+  else cat "\$ANSWERS/analyze.json"; fi ;;
 "format "*) cat "\$ANSWERS/format" ;;
 "run build_runner") sh "\$ANSWERS/build" ;;
 "pub deps") cat "\$ANSWERS/deps.json" ;;
@@ -117,29 +124,31 @@ esac''');
     return log.existsSync() ? log.readAsStringSync() : '';
   }
 
-  void tests(List<(String, String, String)> tests) => answer(
-    'tests.json',
-    [
-      for (final (i, (path, name, result)) in tests.indexed) ...[
-        {
-          'type': 'suite',
-          'suite': {'id': i, 'path': path},
-        },
-        {
-          'type': 'testStart',
-          'test': {'id': i, 'name': name, 'suiteID': i},
-        },
-        {
-          'type': 'testDone',
-          'testID': i,
-          'result': result,
-          'skipped': false,
-          'hidden': name.startsWith('loading ') && result == 'success',
-        },
-      ],
-      {'type': 'done', 'success': tests.every((t) => t.$3 == 'success')},
-    ].map(jsonEncode).join('\n'),
-  );
+  /// The answers in [folder] are for the package in a folder of that name.
+  void tests(List<(String, String, String)> tests, {String folder = ''}) =>
+      answer(
+        '${folder}tests.json',
+        [
+          for (final (i, (path, name, result)) in tests.indexed) ...[
+            {
+              'type': 'suite',
+              'suite': {'id': i, 'path': path},
+            },
+            {
+              'type': 'testStart',
+              'test': {'id': i, 'name': name, 'suiteID': i},
+            },
+            {
+              'type': 'testDone',
+              'testID': i,
+              'result': result,
+              'skipped': false,
+              'hidden': name.startsWith('loading ') && result == 'success',
+            },
+          ],
+          {'type': 'done', 'success': tests.every((t) => t.$3 == 'success')},
+        ].map(jsonEncode).join('\n'),
+      );
 
   String _analysis(List<(String, String)> issues) => jsonEncode({
     'version': 1,
@@ -158,8 +167,8 @@ esac''');
         },
     ],
   });
-  void issues(List<(String, String)> issues) =>
-      answer('analyze.json', _analysis(issues));
+  void issues(List<(String, String)> issues, {String folder = ''}) =>
+      answer('${folder}analyze.json', _analysis(issues));
 
   ProcessResult run(
     String tool, [
@@ -640,15 +649,6 @@ void main() {
       expect(project.preflight(), ['Generated code']);
     });
 
-    test('names packages inside the repository whose tests did not run', () {
-      app
-        ..write('packages/x/pubspec.yaml', 'name: x\n')
-        ..write('packages/x/test/x_test.dart', '')
-        ..commit('chore: add a package');
-      expect(project.preflight(), isEmpty);
-      expect(project.report, contains('not run: packages/x/'));
-    });
-
     test('a file that only moved needs no new format', () {
       final body = 'int one()=>1;\n' * 9;
       app
@@ -668,6 +668,232 @@ void main() {
       final result = project.run('preflight');
       expect(result.exitCode, 1);
       expect(result.stderr, contains('Cannot compare with origin/dev'));
+    });
+  });
+
+  group('a package in a subfolder:', () {
+    const pubspec =
+        'name: x\ndev_dependencies:\n  build_runner: any\n  flutter_test:\n    sdk: flutter\n';
+    const testFile = 'packages/x/test/x_test.dart';
+
+    void tests(List<(String, String, String)> tests) => project.tests([
+      for (final (path, name, result) in tests)
+        // Flutter reports absolute paths.
+        ('${app.root}/$path', name, result),
+    ], folder: 'x/');
+
+    t.setUp(() {
+      app
+        ..write('packages/x/pubspec.yaml', pubspec)
+        ..write('packages/x/lib/x.dart', 'int x() => 1;\n')
+        ..write(testFile, '')
+        ..commit('chore: add a package');
+      tests([(testFile, 'counts', 'success')]);
+      project
+        ..answer('x/lcov', 'SF:lib/x.dart\nDA:1,1\nend_of_record\n')
+        ..answer('x/deps.json', '{"packages":[]}')
+        ..answer('x/build', '');
+    });
+
+    test('is installed, and its tests and coverage count', () {
+      project.answer('x/new_lock', 'http: 1.6.0\n');
+      expect(project.preflight(), isEmpty);
+      expect(app.repo().read('packages/x/pubspec.lock'), 'http: 1.6.0\n');
+      expect(app.repo().read('pubspec.lock'), isNull);
+      expect(project.report, contains('installed, also in packages/x/'));
+      expect(project.facts['tests'], '2 passed, 0 failed (0 known), 0 skipped');
+      expect(project.facts['coverage'], startsWith('100% of 1 changed lines'));
+      expect(project.report, isNot(contains('not run')));
+    });
+
+    test('loads its own lib/ for the coverage, and not the one above', () {
+      project.preflight();
+      String loader(String folder) =>
+          app.repo().read('${folder}build/standards/load_all_test.dart')!;
+      expect(loader('packages/x/'), contains("import 'package:x/x.dart'"));
+      expect(loader('packages/x/'), isNot(contains('package:app')));
+      expect(loader(''), isNot(contains('x.dart')));
+    });
+
+    fails('that does not install', () => project.answer('x/pub_fails', ''), [
+      'Dependencies (pub get)',
+      'Generated code',
+      'Formatting',
+      'Analysis',
+      'Tests',
+      'Changed lines are tested',
+      'Regression tests',
+      'Dependency audit',
+    ], 'flutter pub get failed (1) in packages/x/');
+    fails(
+      'with a failing test',
+      () => tests([(testFile, 'counts', 'failure')]),
+      ['Tests'],
+      'failed: $testFile::counts',
+    );
+    fails(
+      'whose test run stops early',
+      () => project.answer('x/tests.json', '{"type":"start"}'),
+      ['Tests', 'Changed lines are tested', 'Regression tests'],
+      'packages/x/: The test run stopped',
+    );
+    fails(
+      'with changed lines that no test runs',
+      () => project.answer('x/lcov', 'SF:lib/x.dart\nDA:1,0\nend_of_record\n'),
+      ['Changed lines are tested'],
+      'packages/x/lib/x.dart: 1',
+    );
+    fails('without coverage', () => project.remove('x/lcov'), [
+      'Changed lines are tested',
+    ], 'wrote no coverage');
+    fails('with changed code and no tests', () => app.delete(testFile), [
+      'Tests',
+    ], 'packages/x/ has changed code, but no tests');
+    fails(
+      'without flutter_test',
+      () => app.write('packages/x/pubspec.yaml', 'name: x\n'),
+      ['Tests', 'Changed lines are tested', 'Regression tests'],
+      'packages/x/: Add flutter_test',
+    );
+    fails(
+      'with a setting that hides tests',
+      () => app.write('packages/x/dart_test.yaml', 'exclude_tags: "slow"\n'),
+      ['Tests'],
+      'packages/x/dart_test.yaml may hide tests: exclude_tags',
+    );
+    fails(
+      'with a local package override',
+      () => app
+        ..write('.git/info/exclude', 'pubspec_overrides.yaml\n')
+        ..write('packages/x/pubspec_overrides.yaml', 'dependency_overrides:\n'),
+      ['Files match the commit'],
+      'packages/x/pubspec_overrides.yaml changes the packages here only',
+    );
+    fails(
+      'with a fix and no regression test',
+      () => app.write('packages/x/lib/x.dart', 'int x() => 2;\n'),
+      ['Regression tests'],
+      'This is a bug fix',
+      commit: 'fix: count from two\n\nThe server counts from two.',
+    );
+    fails(
+      'with generated code that is out of date',
+      () {
+        app.write('packages/x/lib/x.g.dart', '// GENERATED CODE\n');
+        project.answer('x/build', 'echo "// GENERATED CODE 2" >lib/x.g.dart');
+      },
+      ['Generated code'],
+      'packages/x/lib/x.g.dart was not up to date',
+    );
+
+    test('a fix passes with a regression test of the package', () {
+      app
+        ..write('packages/x/lib/x.dart', 'int x() => 2;\n')
+        ..write(testFile, "@Tags(['regression'])\nlibrary;\n")
+        ..commit('fix: count from two\n\nThe server counts from two.');
+      expect(project.preflight(), isEmpty);
+    });
+
+    test('its generator writes a changed file again, from an empty cache, '
+        'also when the root has none', () {
+      app
+        ..write(
+          'pubspec.yaml',
+          app.repo().read('pubspec.yaml')!.replaceAll('build_runner', 'other'),
+        )
+        ..write('packages/x/lib/x.g.dart', '// GENERATED CODE\n')
+        ..commit('chore: generate a file')
+        ..git(['push', '-q', 'origin', 'HEAD:dev'])
+        ..write('packages/x/lib/x.g.dart', '// GENERATED CODE 2\n')
+        ..commit('chore: generate it again')
+        ..write('packages/x/.dart_tool/build/graph', '');
+      project.answer(
+        'x/build',
+        '[ -f .dart_tool/build/graph ] || echo "// GENERATED CODE 2" >lib/x.g.dart',
+      );
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('| up to date |'));
+      // Not "is generated, but this run could not check all of it".
+      expect(project.report, isNot(contains('x.g.dart')));
+    });
+
+    test('the form of the pull request lists its tests', () {
+      project
+        ..preflight()
+        ..run('pr');
+      expect(
+        app.repo().read('build/standards/pull_request_chore_try-it.md'),
+        contains('- `$testFile`: _Write here'),
+      );
+    });
+
+    test('names a package without tests that did not change', () {
+      app
+        ..delete(testFile)
+        ..commit('chore: remove a test')
+        ..git(['push', '-q', 'origin', 'HEAD:dev']);
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('without tests: packages/x/'));
+    });
+
+    test('is analyzed with its own packages, apart from the root', () {
+      const own = 'packages/x/lib/x.dart';
+      // Each run lacks the packages of the other one.
+      project
+        ..issues([(own, 'undefined_function')])
+        ..issues([('lib/a.dart', 'undefined_function')], folder: 'x/');
+      expect(project.preflight(), isEmpty);
+      expect(project.report, contains('| 0 new errors, 0 new issues, 0 old'));
+
+      project.issues([(own, 'undefined_class')], folder: 'x/');
+      expect(project.preflight(), ['Analysis']);
+      expect(project.log('analysis'), startsWith('error: $own:1 undefined_c'));
+    });
+
+    test('its build folder is not analyzed, like the one in the root', () {
+      project.issues([('packages/x/build/a.dart', 'undefined_function')]);
+      expect(project.preflight(), isEmpty);
+      project.issues([('packages/x/lib/build/a.dart', 'undefined_function')]);
+      expect(project.preflight(), ['Analysis']);
+      expect(project.log('analysis'), contains('packages/x/lib/build/a.dart'));
+    });
+
+    test('the audit reads its packages and its lock file', () {
+      const offline = {'https_proxy': 'http://127.0.0.1:1'};
+      project.answer(
+        'x/deps.json',
+        '{"packages":[{"name":"a","version":"1.0.0","source":"hosted"}]}',
+      );
+      expect(project.run('standards', ['audit'], offline).exitCode, 1);
+      expect(project.log('dependency_audit'), contains('osv.dev could not'));
+
+      project.answer('x/deps.json', '{"packages":[]}');
+      expect(project.run('standards', ['audit']).exitCode, 0);
+      app.write('packages/x/pubspec.lock', 'http: 0.13.0\n');
+      project.answer('x/new_lock', 'http: 1.6.0\n');
+      expect(project.run('standards', ['audit']).exitCode, 1);
+      expect(
+        project.log('dependencies_pub_get_'),
+        startsWith('packages/x/pubspec.lock changed'),
+      );
+    });
+
+    test('an example is not one: its tests do not run, and it is named', () {
+      for (final folder in ['', 'packages/x/']) {
+        app
+          ..write('${folder}example/pubspec.yaml', 'name: example\n')
+          ..write('${folder}example/lib/main.dart', 'void main() {}\n')
+          ..write('${folder}example/test/widget_test.dart', '');
+      }
+      app.commit('chore: add examples');
+      project
+        ..answer('example/pub_fails', '')
+        ..answer('example/tests.json', '');
+      expect(project.preflight(), isEmpty);
+      expect(
+        project.report,
+        contains('not run: example/, packages/x/example/ |'),
+      );
     });
   });
 

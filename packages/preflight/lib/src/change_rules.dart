@@ -16,7 +16,7 @@ final _notReviewed = RegExp(
 
 /// The size of a change, as a reviewer sees it.
 class ChangeSize {
-  ChangeSize(this.lines);
+  ChangeSize(this.lines, this._tests);
 
   /// Reads `git diff --numstat -z -M`. Generated files, lock files, images,
   /// fonts and the locked files do not count. A deleted file counts as a file
@@ -49,11 +49,15 @@ class ChangeSize {
       if (repo.tryGit(['ls-files', '--error-unmatch', path]) != null) continue;
       add(path, const LineSplitter().convert(repo.read(path) ?? '').length);
     }
-    return ChangeSize(lines);
+    return ChangeSize(lines, {
+      for (final path in lines.keys)
+        if (_isTest(repo.inPackage(path))) path,
+    });
   }
 
   /// Added and removed lines of each file that counts.
   final Map<String, int> lines;
+  final Set<String> _tests;
 
   static bool _isTest(String path) =>
       path.startsWith('test/') || path.startsWith('integration_test/');
@@ -62,9 +66,9 @@ class ChangeSize {
       .where((e) => where(e.key))
       .fold(0, (sum, e) => sum + e.value);
 
-  int get codeLines => _sum((p) => !_isTest(p));
-  int get testLines => _sum(_isTest);
-  int get codeFiles => lines.keys.where((p) => !_isTest(p)).length;
+  int get codeLines => _sum((p) => !_tests.contains(p));
+  int get testLines => _sum(_tests.contains);
+  int get codeFiles => lines.length - _tests.length;
 
   List<String> get problems => [
     if (codeLines > maxCodeLines)

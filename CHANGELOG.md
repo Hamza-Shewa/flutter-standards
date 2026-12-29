@@ -2,6 +2,37 @@
 
 Each version says what a repository must do to move to it.
 
+## v1.0.9
+
+To move to it: `tool/standards.sh update`. A repository with a package in a
+subfolder, such as `packages/cards/`, also has to:
+
+- record the baseline again, because issues and coverage of the package count now;
+- add `flutter_test` to the `dev_dependencies` of a package that has tests;
+- ignore `build/` and `.dart_tool/` of the package in git, and its
+  `pubspec.lock` when it is not committed;
+- fix tests that fail there. They never ran before, and
+  `known_failing_tests.txt` takes them only when the base branch has no such
+  file yet.
+
+For a repository with neither such a package nor an `example/`, nothing changes.
+
+- Preflight installs every package in a subfolder. Before, the analysis reported
+  hundreds of errors that were not there.
+- Each package is analyzed in a run of its own, the `example/` of a package too.
+  In one run over several packages, issues of our own rules were sometimes
+  missing or counted twice. When a package has an `example/`, record the
+  baseline again: it can have too few or too many of them.
+- It runs the tests of these packages and fails when one fails. Before, the step
+  passed and only named them.
+- "Changed lines are tested", "Regression tests", "Generated code", the
+  dependency audit, and the checks for `pubspec_overrides.yaml` and
+  `dart_test.yaml` cover these packages too.
+- A package whose `lib/` changed needs tests.
+- The size check counts the `test/` folder of a package as tests.
+- The `example/` of a package stays as it was: installed and analyzed, but its
+  tests do not run. The report names it.
+
 ## v1.0.8
 
 To move to it: `tool/standards.sh update`.

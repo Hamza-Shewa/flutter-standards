@@ -95,6 +95,15 @@ class TestRun {
     );
   }
 
+  /// One result for the runs of several packages.
+  TestRun.merged(List<TestRun> runs)
+    : this._(
+        {for (final run in runs) ...run.passed},
+        {for (final run in runs) ...run.failed},
+        {for (final run in runs) ...run.skipped},
+        {for (final run in runs) ...run.loaded},
+      );
+
   final Set<String> passed;
   final Set<String> failed;
   final Set<String> skipped;

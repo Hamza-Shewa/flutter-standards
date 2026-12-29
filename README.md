@@ -62,7 +62,10 @@ macOS or Linux, Flutter 3.47 or newer, git, and the GitHub command line tool (`g
    ```
 5. A package without Flutter code needs `flutter_test` in `dev_dependencies`
    too, because the tests run with `flutter test`.
-6. Commit, run `tool/preflight.sh`, push, and run `tool/pr.sh`. The first time,
+6. A package in a subfolder, such as `packages/cards/`, is checked too. It needs
+   `flutter_test` when it has tests. Git has to ignore its `build/` and
+   `.dart_tool/`, and its `pubspec.lock` when you do not commit that.
+7. Commit, run `tool/preflight.sh`, push, and run `tool/pr.sh`. The first time,
    it writes the form and says what to fill in. Then run it again.
 
 If preflight fails for a reason that was there before, run
@@ -132,8 +135,8 @@ merge commit: a squash loses the join, and `main` and `dev` drift apart again.
 | Secret scan | Remove the secret and replace it at its source: it stays in the git history. When it says "in an earlier commit", rewrite that commit before you push. For a false alarm, the owner adds a line with a reason to `tool/security/secret_scan_allowlist.txt` |
 | Translations | Add the key to every language file |
 | Flutter version | Install the version in `.flutter-version` |
-| Dependencies | Fix `flutter pub get` in a clean clone. Steps that need the packages do not run until then |
-| Generated code | Run `dart run build_runner clean`, then `dart run build_runner build`, and commit what changed |
+| Dependencies | Fix `flutter pub get` in a clean clone, in the root and in the folder that the log names. Steps that need the packages do not run until then |
+| Generated code | Run `dart run build_runner clean`, then `dart run build_runner build`, in the package of the file, and commit what changed |
 | Formatting | Run `dart format` on the files that are listed |
 | Analysis | Fix the new issues. On a changed screen, fix the old text and semantic ID issues too |
 | Tests | Fix the code or the test. The list of known failures does not take new entries. When the computer or container runs out of memory, set `FLUTTER_TEST_CONCURRENCY=2` |
@@ -166,6 +169,9 @@ can only shrink.
 ```
 test/cards/limit_test.dart::refuses an amount above the limit
 ```
+
+For a package in a subfolder, the path starts at the root of the repository:
+`packages/cards/test/limit_test.dart::...`.
 
 A whole file that does not compile is listed as `<file>::loading <file>`. Its
 analyzer errors then count as old too. Remove the line when the file compiles

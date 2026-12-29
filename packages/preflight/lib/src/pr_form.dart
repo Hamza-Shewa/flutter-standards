@@ -161,7 +161,9 @@ class PullRequest {
     );
     final changedTests = [
       for (final path in repo.changed.keys)
-        if (path.startsWith('test/') && path.endsWith('_test.dart')) path,
+        if (repo.inPackage(path).startsWith('test/') &&
+            path.endsWith('_test.dart'))
+          path,
     ];
     if (changedTests.isNotEmpty) {
       suggest(
